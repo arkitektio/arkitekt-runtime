@@ -1365,6 +1365,7 @@ class BaseAgent(KoiledModel):
                 pass
 
         await self.astop_background()
+        await self._abefore_disconnect()
         await self.transport.adisconnect()
 
         # Reset the connected signal and stored receiver so a subsequent run of a
@@ -1373,6 +1374,9 @@ class BaseAgent(KoiledModel):
         self._receiver = None
         self._provider_ready = True
         self._held_provider_messages.clear()
+
+    async def _abefore_disconnect(self) -> None:
+        """Last teardown step with the socket up; teardown's reports are queued."""
 
     def _release_queued_waiters(self, queue: "janus.Queue[QueuedItem]") -> None:
         """Unblock whoever still waits on a report the stopped processor never sent."""
