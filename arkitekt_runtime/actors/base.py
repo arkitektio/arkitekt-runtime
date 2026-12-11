@@ -890,12 +890,18 @@ class SerializingActor(Actor):
         kwargs.update(
             {key: self.agent.app_context for key in wanted.app_context_variables}
         )
-        if not wanted.service_client_variables:
+        if not wanted.service_client_variables and not wanted.setting_variables:
             return kwargs
 
         from arkitekt_spec.declare.agents.types import resolve_clients
+        from arkitekt_spec.declare.settings import resolve_settings
 
         app = await self.agent.aget_bound_app()
+        kwargs.update(
+            resolve_settings(
+                wanted.setting_variables, app, whose=f"'{self.definition.name}'"
+            )
+        )
         kwargs.update(
             resolve_clients(
                 wanted.service_client_variables,
