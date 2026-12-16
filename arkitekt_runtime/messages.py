@@ -976,6 +976,10 @@ class AgentDeclaration(BaseModel):
     bloks: list[dict[str, Any]] | None = None
     assets: list[dict[str, Any]] | None = None
     """The files the agent brings, by name. It uploads what the backend does not hold."""
+    slots: list[dict[str, Any]] | None = None
+    """Where things go on it, in its frame."""
+    footprint: list[float] | None = None
+    """The box it takes in a room: width, height, depth."""
 
 
 class AgentGpu(BaseModel):
