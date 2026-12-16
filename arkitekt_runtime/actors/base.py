@@ -878,7 +878,7 @@ class SerializingActor(Actor):
         if wanted.count == 0:
             return {}
 
-        from arkitekt_spec.declare.routes import Slot, trajectory
+        from arkitekt_spec.declare.routes import trajectory
 
         if task is None and wanted.task_variables:
             raise StateRequirementsNotMet(
@@ -899,8 +899,6 @@ class SerializingActor(Actor):
                 for key, (route, multi) in wanted.route_variables.items()
             }
         )
-        # A slot param's slot is the server's to resolve: the workflow names it by key.
-        kwargs.update({key: Slot(key) for key in wanted.slot_variables})
         if not wanted.service_client_variables and not wanted.setting_variables:
             return kwargs
 
