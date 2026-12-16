@@ -878,6 +878,8 @@ class SerializingActor(Actor):
         if wanted.count == 0:
             return {}
 
+        from arkitekt_spec.declare.routes import Slot, trajectory
+
         if task is None and wanted.task_variables:
             raise StateRequirementsNotMet(
                 f"'{self.definition.name}' asks for its Task, but it is not being "
@@ -890,6 +892,15 @@ class SerializingActor(Actor):
         kwargs.update(
             {key: self.agent.app_context for key in wanted.app_context_variables}
         )
+        # A route is bound when it is used (`with route.moving(thing)`), not here.
+        kwargs.update(
+            {
+                key: trajectory(route, multi)
+                for key, (route, multi) in wanted.route_variables.items()
+            }
+        )
+        # A slot param's slot is the server's to resolve: the workflow names it by key.
+        kwargs.update({key: Slot(key) for key in wanted.slot_variables})
         if not wanted.service_client_variables and not wanted.setting_variables:
             return kwargs
 
