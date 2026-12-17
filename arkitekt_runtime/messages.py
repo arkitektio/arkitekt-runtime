@@ -135,6 +135,8 @@ class FromAgentMessageType(str, Enum):
     LOCK = "LOCK"
     UNLOCK = "UNLOCK"
     STATE_UPDATE = "STATE_UPDATE"
+    # Where a movable agent's body is in its frame.
+    POSE = "POSE"
     STATE_SNAPSHOT = "STATE_SNAPSHOT"
     SESSION_INIT = "SESSION_INIT"
     ASSIGN_REQUEST = "ASSIGN_REQUEST"
@@ -244,6 +246,11 @@ FEATURE_STATE_REQUIRES = "state_requires"
 """What an agent says on ``Register`` (``features``) when it tests an Assign's
 ``state_requires``. A server must not send requirements to an agent that does not: it
 would drop them and run the task unchecked."""
+
+
+FEATURE_POSE = "pose"
+"""What a backend that keeps movable agents' poses says on ``Init`` (``features``): a
+``POSE`` goes to no other."""
 
 
 class Assign(Command):
@@ -766,6 +773,39 @@ class Unlock(JournaledMessage):
     task: str | None = Field(default=None, description="The task that held the lock.")
 
 
+class PoseState(str, Enum):
+    """How sure a movable agent is of its pose."""
+
+    PLACED = "PLACED"
+    MOVING = "MOVING"
+    UNSURE = "UNSURE"
+
+
+class PoseReport(JournaledMessage):
+    """Where a movable agent's body is in its frame, as only the agent itself says (``POSE``).
+
+    Poses are 4x4 affine matrices, row-major, in meters with Y up.
+    """
+
+    type: Literal[FromAgentMessageType.POSE] = FromAgentMessageType.POSE
+    left_out_unset: ClassVar[tuple[str, ...]] = (
+        *JOURNAL_STAMP_FIELDS,
+        "pose",
+        "moving_to",
+        "task",
+    )
+    pose: tuple[tuple[float, ...], ...] | None = Field(
+        default=None, description="Where it is. Left out: where it was last."
+    )
+    state: PoseState = PoseState.PLACED
+    moving_to: tuple[tuple[float, ...], ...] | None = Field(
+        default=None, description="Where it is going, while moving."
+    )
+    task: str | None = Field(
+        default=None, description="The task that moved it, if one did."
+    )
+
+
 class EffectKind(str, Enum):
     """What a task took from outside itself (see ``Effect``)."""
 
@@ -980,6 +1020,12 @@ class AgentDeclaration(BaseModel):
     """Where things go on it, in its frame."""
     footprint: list[float] | None = None
     """The box it takes in a room: width, height, depth."""
+    reach: dict[str, Any] | None = None
+    """What it could reach in theory, in its frame."""
+    movable: bool | None = None
+    """Whether it moves within its frame and reports where its body is."""
+    range: dict[str, Any] | None = None
+    """Where its body may go in its frame."""
 
 
 class AgentGpu(BaseModel):
@@ -1080,6 +1126,10 @@ class Init(Message):
     positions: dict[str, int] = Field(
         default_factory=dict,
         description="How far the backend has projected each journal session the Register listed. The agent drops what is at or below it and sends the rest.",
+    )
+    features: list[str] = Field(
+        default_factory=list,
+        description="What the backend reads beyond the base protocol (``FEATURE_POSE``).",
     )
 
 
@@ -1721,6 +1771,7 @@ FromAgentMessage = (
     | StateSnapshot
     | Lock
     | Unlock
+    | PoseReport
     | SessionInit
     | AssignRequest
     | ProbeRequest

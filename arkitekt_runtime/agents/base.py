@@ -299,6 +299,9 @@ class BaseAgent(KoiledModel):
     """What calls to other actions go through, when the runtime wires one in."""
 
     _connected_event: asyncio.Event = PrivateAttr(default_factory=asyncio.Event)
+    # What the backend said it reads beyond the base protocol, on the last Init.
+    _backend_features: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _warned_no_pose: bool = PrivateAttr(default=False)
     """Set when the server acknowledges the agent (an ``Init`` message is received)."""
     _receiver: AsyncIterator[messages.ToAgentMessage] | None = PrivateAttr(default=None)
     """The live transport message stream, shared between ``aconnect`` and ``aloop``."""
@@ -474,6 +477,24 @@ class BaseAgent(KoiledModel):
                 message.key,
                 exc_info=True,
             )
+
+    async def areport_pose(self, report: "messages.PoseReport") -> None:
+        """Tell the backend where the body of this (movable) agent is.
+
+        Best-effort, as :meth:`alock`: a robot drives on when nobody hears where it is. A probe
+        moves it too, but is kept nowhere, so its report names no task.
+        """
+        if messages.FEATURE_POSE not in self._backend_features:
+            if not self._warned_no_pose:
+                self._warned_no_pose = True
+                logger.warning("This server keeps no poses: they are not reported")
+            return
+        if is_probe_task(report.task):
+            report = report.model_copy(update={"task": None})
+        try:
+            await self._adispatch(report)
+        except Exception:
+            logger.warning("Failed to report a pose", exc_info=True)
 
     async def aget_read_only_proxy(self, key: str) -> AnyState:
         """Acquire a state for a given key, for an actor that only reads it.
@@ -960,6 +981,7 @@ class BaseAgent(KoiledModel):
             if not self._is_current_init(message):
                 logger.info("Ignoring the Init of a connection that is gone")
                 return
+            self._backend_features = frozenset(message.features)
             self._record_init(message)
             for diagnostic in message.diagnostics:
                 where = f" (at {diagnostic.path})" if diagnostic.path else ""

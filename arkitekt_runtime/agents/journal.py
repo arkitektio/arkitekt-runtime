@@ -104,6 +104,7 @@ JOURNALED_KINDS = frozenset(
         "INTERRUPTED",
         "LOCK",
         "UNLOCK",
+        "POSE",
         "STATE_PATCH",
         "STATE_UPDATE",
         "STATE_SNAPSHOT",

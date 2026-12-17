@@ -28,6 +28,11 @@ from arkitekt_spec.declare.descriptors import (
     fits_holds,
     unfulfilled,
 )
+from arkitekt_spec.declare.routes import (
+    THING_IDENTIFIER,
+    TRAJECTORY_IDENTIFIER,
+    Trajectory,
+)
 from arkitekt_spec.declare.structures.errors import (
     ExpandingError,
     ShrinkingError,
@@ -43,6 +48,7 @@ from arkitekt_spec.scalars import coerce_id, validate_identifier
 from arkitekt_runtime.actors.types import Shelver
 from arkitekt_runtime.agents.hardware import detect_hardware
 from arkitekt_runtime.constants import UNSET
+from arkitekt_runtime.ref import Ref
 from arkitekt_runtime.state.observable import unwrapped
 from arkitekt_runtime.structures.serialization.batching import ExpandBatcher
 from arkitekt_runtime.structures.serialization.context import (
@@ -177,6 +183,8 @@ async def _expand_model(
         raise _expand_error(port, value, ctx, "We only accept models with children")
     if not port.identifier:
         raise _expand_error(port, value, ctx, "We only accept models with identifiers")
+    if port.identifier == TRAJECTORY_IDENTIFIER:
+        return Trajectory({k: v for k, v in value.items() if k != "__identifier"})
 
     expanded = await asyncio.gather(
         *[
@@ -328,6 +336,9 @@ async def _expand_structure(
         raise _expand_error(
             port, value, ctx, "We only accept structures with identifiers"
         )
+    if port.identifier == THING_IDENTIFIER:
+        # The thing it carries: known by its `id`, nothing is fetched.
+        return Ref(identifier=port.identifier, id=object)
     try:
         # Inside the try: a registry that refuses this identifier (unknown, or
         # another service's) says why, and that belongs in the port's path like

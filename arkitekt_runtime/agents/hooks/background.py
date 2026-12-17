@@ -10,6 +10,8 @@ from arkitekt_spec.declare.agents.types import BoundApp
 from arkitekt_spec.declare.state.publish import StateHolder
 from koil.bridge import run_threaded
 
+from arkitekt_runtime.body import bodies
+
 if TYPE_CHECKING:
     from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.protocol.types import (
@@ -42,6 +44,7 @@ class WrappedBackgroundTask(BackgroundWithVariables):
     ) -> None:
         """Run the background task in the event loop"""
         kwargs = self.get_kwargs(contexts, states, app_context, bound_app=bound_app)
+        kwargs.update(bodies(self.injected_variables.body_variables, agent))
         return await self.func(**kwargs)
 
 
@@ -72,6 +75,7 @@ class WrappedThreadedBackgroundTask(BackgroundWithVariables):
     ) -> None:
         """Run the background task in a thread pool"""
         kwargs = self.get_kwargs(contexts, states, app_context, bound_app=bound_app)
+        kwargs.update(bodies(self.injected_variables.body_variables, agent))
         return await run_threaded(
             self.run_with_publishing,
             agent,

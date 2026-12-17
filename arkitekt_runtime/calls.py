@@ -38,6 +38,7 @@ from arkitekt_runtime.structures.serialization.actor import (
 )
 from arkitekt_runtime.types import (
     HookInput,
+    ResolvedDependencyInput,
     TaskEventKind,
     TaskPolicy,
 )
@@ -102,6 +103,7 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
     max_resumes: int | None = None,
     inquire_after: float | None = None,
     ticket: int | None = None,
+    dependencies: "tuple[ResolvedDependencyInput, ...] | None" = None,
 ) -> AsyncGenerator[Any, None]:
     """Stream the YIELD payloads of a task, returning on DONE.
 
@@ -109,7 +111,8 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
     GraphQL postman and the agent postman no longer share one (see
     :meth:`rekuest.postmans.types.Postman.aassign`), so each builds its own.
 
-    ``agent_id`` goes beside ``action_id``: this action, on that agent.
+    ``agent_id`` goes beside ``action_id``: this action, on that agent. ``dependencies`` pins
+    the root call's dependencies to agents.
 
     Raises:
         ErrorCallError: If the backend reports a task error.
@@ -139,6 +142,8 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
         asked["inquire_after"] = inquire_after
     if ticket is not None:
         asked["ticket"] = ticket
+    if dependencies:
+        asked["dependencies"] = dependencies
     async for i in postman.aassign(
         args=args or {},
         capture=capture,

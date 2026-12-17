@@ -16,7 +16,7 @@ called **by reference** (:mod:`arkitekt_runtime.ref`). ``origin`` is the run its
 references expand through. Every entry point is private: what is public is the two classes.
 """
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from typing import Any, Protocol, cast, runtime_checkable
 
 from arkitekt_spec.declare.structures.types import JSONSerializable
@@ -36,9 +36,13 @@ from arkitekt_runtime.structures.serialization.postman import (
     aexpand_returns,
     ashrink_args,
 )
-from arkitekt_runtime.types import TaskPolicy
+from arkitekt_runtime.types import (
+    MappedAgentInput,
+    ResolvedDependencyInput,
+    TaskPolicy,
+)
 
-__all__ = ["AgentTarget"]
+__all__ = ["AgentTarget", "Bindings"]
 
 
 @runtime_checkable
@@ -53,6 +57,9 @@ class _Identified(Protocol):
 
 #: The agent a call is to run on: its id, or anything fetched that carries one.
 AgentTarget = str | _Identified
+
+#: The agents a call pins its dependencies to, by key: one, or several for a family.
+Bindings = Mapping[str, AgentTarget | Sequence[AgentTarget]]
 
 
 def _resolve_target(
@@ -101,6 +108,25 @@ def _agent_id(agent: "AgentTarget | None", implementation_id: Any) -> ID | None:
     return coerce_id(agent)
 
 
+def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | None:
+    """What ``bind`` says on the wire: each dependency key with the agents it is pinned to."""
+    if not bind:
+        return None
+    return tuple(
+        ResolvedDependencyInput(
+            key=key,
+            auto_resolve=False,
+            mapped_agents=tuple(
+                MappedAgentInput(key=key, agent=coerce_id(agent))
+                for agent in (
+                    agents if isinstance(agents, (list, tuple)) else (agents,)
+                )
+            ),
+        )
+        for key, agents in bind.items()
+    )
+
+
 async def _aiterate_raw(
     *,
     postman: Postman,
@@ -121,6 +147,7 @@ async def _aiterate_raw(
     max_resumes: int | None = None,
     inquire_after: float | None = None,
     on_agent: "AgentTarget | None" = None,
+    bind: "Bindings | None" = None,
     ticket: int | None = None,
 ) -> AsyncGenerator[Any, None]:
     """Stream the raw YIELD payloads of a remote call.
@@ -140,6 +167,7 @@ async def _aiterate_raw(
         action_id=action_id,
         implementation_id=implementation_id,
         agent_id=_agent_id(on_agent, implementation_id),
+        dependencies=_bound(bind),
         parent=_resolve_parent(parent),
         escalate_to_interrupt=escalate_to_interrupt,
         cancel_timeout=cancel_timeout,
@@ -175,6 +203,7 @@ async def _acall_raw(
     max_resumes: int | None = None,
     inquire_after: float | None = None,
     on_agent: "AgentTarget | None" = None,
+    bind: "Bindings | None" = None,
     ticket: int | None = None,
 ) -> Any:  # noqa: ANN401 -- the raw backend payload, whatever the action returned
     """Run a call with already-serialized arguments and return the final YIELD payload.
@@ -204,6 +233,7 @@ async def _acall_raw(
         max_resumes=max_resumes,
         inquire_after=inquire_after,
         on_agent=on_agent,
+        bind=bind,
         ticket=ticket,
     ):
         returns = r
@@ -229,12 +259,14 @@ async def _acall(
     max_resumes: int | None = None,
     inquire_after: float | None = None,
     on_agent: "AgentTarget | None" = None,
+    bind: "Bindings | None" = None,
     **kwargs: Any,
 ) -> Any:  # noqa: ANN401 -- whatever the action returns, expanded
     """Call an action and return its result, structures as :class:`~arkitekt_runtime.ref.Ref`.
 
     ``on_agent`` is the agent the action is to run on (its id, or something fetched that
     carries one) rather than whichever agent of it is free: what a stateful action needs.
+    ``bind`` pins dependencies to agents (or things), by dependency key.
 
     Raises:
         ValueError: If the target is neither an action nor an implementation, or is an
@@ -273,6 +305,7 @@ async def _acall(
             max_resumes=max_resumes,
             inquire_after=inquire_after,
             on_agent=agent_id,
+            bind=bind,
             ticket=ticket,
         )
     finally:
@@ -304,6 +337,7 @@ async def _aiterate(
     max_resumes: int | None = None,
     inquire_after: float | None = None,
     on_agent: "AgentTarget | None" = None,
+    bind: "Bindings | None" = None,
     **kwargs: Any,
 ) -> AsyncGenerator[Any, None]:
     """Stream a generator action's yields, by reference (``on_agent`` as in :func:`_acall`)."""
@@ -338,6 +372,7 @@ async def _aiterate(
             max_resumes=max_resumes,
             inquire_after=inquire_after,
             on_agent=agent_id,
+            bind=bind,
             ticket=ticket,
         ):
             returns = await aexpand_returns(

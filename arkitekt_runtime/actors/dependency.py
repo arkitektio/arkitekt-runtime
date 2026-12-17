@@ -19,6 +19,7 @@ from typing import Any
 from arkitekt_spec.actions import ActionKind
 from arkitekt_spec.declare.agents.errors import NoCallerError
 from arkitekt_spec.declare.declare import DeclaredAgentAction, DeclaredAgentProtocol
+from arkitekt_spec.declare.routes import THING_IDENTIFIER, Trajectory
 from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.task import LocalTask, StateRef
 from arkitekt_spec.scalars import coerce_id
@@ -30,7 +31,19 @@ from arkitekt_runtime.calls import (
     call_dependency,
     iterate_dependency,
 )
+from arkitekt_runtime.ref import Ref
 from arkitekt_runtime.task import Task
+
+
+def _by_name(value: object) -> object:
+    """What ``arm.carry(holder, to_stage)`` sends: a dependency and an unused route are named
+    as the workflow names them, which the server binds."""
+    if isinstance(value, AgentDependencyProxy):
+        return Ref(identifier=THING_IDENTIFIER, id=value._key)
+    if isinstance(value, Trajectory) and not value and value.route is not None:
+        route = value.route
+        return {"mover": route.mover, "source": route.source, "target": route.target}
+    return value
 
 
 class AgentMethodProxy:
@@ -62,14 +75,16 @@ class AgentMethodProxy:
         self.agent = agent
         self.structure_registry = structure_registry
 
-    def _call_args(self) -> tuple[Any, ...]:
+    def _call_args(self, args: tuple[Any, ...]) -> tuple[Any, ...]:
         return (
             self.action.definition,
             coerce_id(self.dependency_key),
             self.method,
+            *map(_by_name, args),
         )
 
     def _call_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        kwargs = {key: _by_name(value) for key, value in kwargs.items()}
         kwargs.setdefault("parent", self.task.assignment)
         kwargs.setdefault("postman", self.agent.caller_postman)
         kwargs.setdefault("structure_registry", self.structure_registry)
@@ -79,25 +94,21 @@ class AgentMethodProxy:
 
     def call(self, *args: Any, **kwargs: Any) -> object:
         """Call the dependency's method and block for its result."""
-        return call_dependency(*self._call_args(), *args, **self._call_kwargs(kwargs))
+        return call_dependency(*self._call_args(args), **self._call_kwargs(kwargs))
 
     async def acall(self, *args: Any, **kwargs: Any) -> object:
         """Call the dependency's method and await its result."""
         return await acall_dependency(
-            *self._call_args(), *args, **self._call_kwargs(kwargs)
+            *self._call_args(args), **self._call_kwargs(kwargs)
         )
 
     def iterate(self, *args: Any, **kwargs: Any) -> object:
         """Stream the dependency's generator method, blocking between its yields."""
-        return iterate_dependency(
-            *self._call_args(), *args, **self._call_kwargs(kwargs)
-        )
+        return iterate_dependency(*self._call_args(args), **self._call_kwargs(kwargs))
 
     def aiterate(self, *args: Any, **kwargs: Any) -> AsyncIterator[object]:
         """Stream the dependency's generator method as an async iterator."""
-        return aiterate_dependency(
-            *self._call_args(), *args, **self._call_kwargs(kwargs)
-        )
+        return aiterate_dependency(*self._call_args(args), **self._call_kwargs(kwargs))
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 -- stands in for the declared method: a stream, an awaitable or a value, as the protocol says
         """Call as the protocol declared the method.

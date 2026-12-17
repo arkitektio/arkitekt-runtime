@@ -41,6 +41,7 @@ from arkitekt_runtime.actors.errors import UnknownMessageError
 from arkitekt_runtime.actors.interactions import InteractionsProxy
 from arkitekt_runtime.actors.types import Agent
 from arkitekt_runtime.agents.lock import LockGroup
+from arkitekt_runtime.body import bodies
 from arkitekt_runtime.state.observable import Marks, Mutation
 from arkitekt_runtime.task import Task
 
@@ -898,6 +899,9 @@ class SerializingActor(Actor):
                 key: trajectory(route, multi)
                 for key, (route, multi) in wanted.route_variables.items()
             }
+        )
+        kwargs.update(
+            bodies(wanted.body_variables, self.agent, task.id if task else None)
         )
         if not wanted.service_client_variables and not wanted.setting_variables:
             return kwargs
