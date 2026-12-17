@@ -24,6 +24,7 @@ from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.task import LocalTask, StateRef
 from arkitekt_spec.scalars import coerce_id
 
+from arkitekt_runtime import messages
 from arkitekt_runtime.actors.types import ActorContext
 from arkitekt_runtime.calls import (
     acall_dependency,
@@ -31,6 +32,7 @@ from arkitekt_runtime.calls import (
     call_dependency,
     iterate_dependency,
 )
+from arkitekt_runtime.locks import RequestedLocks
 from arkitekt_runtime.ref import Ref
 from arkitekt_runtime.task import Task
 
@@ -170,15 +172,22 @@ class AgentDependencyProxy:
         self._agent = agent
         self._structure_registry = structure_registry
 
-    def __getattr__(self, name: str) -> "AgentMethodProxy | StateRef":
-        """The method proxy for the declared action ``name``, or a :class:`StateRef` for
-        the declared state ``name`` (what ``task.guard`` watches; its value is not read here).
+    def __getattr__(self, name: str) -> "AgentMethodProxy | RequestedLocks | StateRef":
+        """The method proxy for the declared action ``name``, the declared lock ``name`` (to
+        have for a ``with`` block), or a :class:`StateRef` for the declared state ``name``
+        (what ``task.guard`` watches; its value is not read here).
 
         Raises:
-            AttributeError: If the protocol declares no such action or state.
+            AttributeError: If the protocol declares no such action, lock or state.
         """
         action = self._protocol.actions.get(name)
         if action is None:
+            if name in self._protocol.locks:
+                return RequestedLocks(
+                    self._agent,
+                    self._task.id,
+                    (messages.LockRef(dependency=self._key, key=name),),
+                )
             if name in self._protocol.states:
                 return StateRef(dependency=self._key, state=name)
             raise AttributeError(

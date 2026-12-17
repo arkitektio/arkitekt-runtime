@@ -61,6 +61,11 @@ class ToAgentMessageType(str, Enum):
     DECIDE = "DECIDE"
     # The blok a HELD or an INFORM carried could not be made: nothing of it was kept.
     BLOK_REFUSED = "BLOK_REFUSED"
+    # A task of another agent wants one of this agent's locks, or wants it no more.
+    REQUEST_LOCK = "REQUEST_LOCK"
+    REQUEST_UNLOCK = "REQUEST_UNLOCK"
+    # The answer to REQUEST_LOCKS.
+    LOCKS_RESPONSE = "LOCKS_RESPONSE"
     INIT = "INIT"
     HEARTBEAT = "HEARTBEAT"
     BOUNCE = "BOUNCE"
@@ -132,6 +137,12 @@ class FromAgentMessageType(str, Enum):
     # Reports the agent no longer holds: the only way a position is passed over.
     JOURNAL_SKIP = "JOURNAL_SKIP"
     STATE_PATCH = "STATE_PATCH"
+    # A task asks for locks of things, slots and other agents, or is done with them.
+    REQUEST_LOCKS = "REQUEST_LOCKS"
+    REQUEST_UNLOCK = "REQUEST_UNLOCK"
+    # A task waits for a lock of this agent; where a task says a thing is.
+    WAITING = "WAITING"
+    PLACEMENT = "PLACEMENT"
     LOCK = "LOCK"
     UNLOCK = "UNLOCK"
     STATE_UPDATE = "STATE_UPDATE"
@@ -253,6 +264,19 @@ FEATURE_POSE = "pose"
 ``POSE`` goes to no other."""
 
 
+FEATURE_LOCKS = "locks"
+"""Locks across agents. Said on ``Init`` by a backend that takes ``REQUEST_LOCKS``, ``WAITING``
+and ``PLACEMENT``, and on ``Register`` by an agent that takes ``REQUEST_LOCK``."""
+
+
+class HeldLock(BaseModel):
+    """A lock of this agent, and the task of another agent that has it."""
+
+    model_config = ConfigDict(frozen=True)
+    key: str
+    task: str
+
+
 class Assign(Command):
     """An assign call
 
@@ -330,6 +354,10 @@ class Assign(Command):
     state_requires: list[StateRequirement] = Field(
         default_factory=list,
         description="What this agent's state must hold for the task to run. Tested after the task's locks are taken; on a mismatch the task ends FAILED with code STATE_PRECONDITION and nothing of it runs.",
+    )
+    held_locks: list[HeldLock] = Field(
+        default_factory=list,
+        description="Locks of this agent that a task above this one has: it runs under them.",
     )
 
 
@@ -806,6 +834,84 @@ class PoseReport(JournaledMessage):
     )
 
 
+class LockRef(BaseModel):
+    """A lock to ask for: a dependency's (``dependency``, ``key``), that of a thing the task was
+    handed (``agent``, ``key``), or the ``slot`` its route goes to."""
+
+    model_config = ConfigDict(frozen=True)
+    dependency: str | None = None
+    agent: str | None = None
+    key: str | None = None
+    slot: str | None = None
+
+
+class RequestLocks(JournaledMessage):
+    """Ask for locks: all of them or none. Answered by a ``LocksResponse`` once the task has
+    them, however long that takes."""
+
+    type: Literal[FromAgentMessageType.REQUEST_LOCKS] = (
+        FromAgentMessageType.REQUEST_LOCKS
+    )
+    task: str
+    locks: list[LockRef]
+
+
+class ReleaseLocks(JournaledMessage):
+    """The task is done with the locks of ``request``, or waits for them no longer."""
+
+    type: Literal[FromAgentMessageType.REQUEST_UNLOCK] = (
+        FromAgentMessageType.REQUEST_UNLOCK
+    )
+    task: str
+    request: str = Field(description="The id of the RequestLocks.")
+
+
+class Waiting(JournaledMessage):
+    """The task has to wait for ``lock`` of this agent; without one, it waits no more."""
+
+    type: Literal[FromAgentMessageType.WAITING] = FromAgentMessageType.WAITING
+    task: str
+    lock: str | None = None
+    held_by: str | None = Field(default=None, description="The task that has it.")
+
+
+class Placement(JournaledMessage):
+    """Where a task that has a thing's lock says the thing is."""
+
+    type: Literal[FromAgentMessageType.PLACEMENT] = FromAgentMessageType.PLACEMENT
+    task: str
+    thing: str
+    state: PoseState
+    slot: str | None = Field(
+        default=None, description="Where it is, or where it is going (its id)."
+    )
+
+
+class RequestLock(Command):
+    """Give ``task``, another agent's, your lock ``key`` as soon as it is free: ``Lock``."""
+
+    type: Literal[ToAgentMessageType.REQUEST_LOCK] = ToAgentMessageType.REQUEST_LOCK
+    key: str
+    task: str
+
+
+class RequestUnlock(Command):
+    """``task`` needs your lock ``key`` no more, or waits for it no longer: ``Unlock``."""
+
+    type: Literal[ToAgentMessageType.REQUEST_UNLOCK] = ToAgentMessageType.REQUEST_UNLOCK
+    key: str
+    task: str
+
+
+class LocksResponse(Command):
+    """The answer to a ``RequestLocks``: the task has them, or why it never will."""
+
+    type: Literal[ToAgentMessageType.LOCKS_RESPONSE] = ToAgentMessageType.LOCKS_RESPONSE
+    request: str = Field(description="The id of the RequestLocks this answers.")
+    task: str
+    error: str | None = None
+
+
 class EffectKind(str, Enum):
     """What a task took from outside itself (see ``Effect``)."""
 
@@ -1130,6 +1236,10 @@ class Init(Message):
     features: list[str] = Field(
         default_factory=list,
         description="What the backend reads beyond the base protocol (``FEATURE_POSE``).",
+    )
+    locks: list[HeldLock] = Field(
+        default_factory=list,
+        description="Which of this agent's locks tasks of other agents have. A process that just started takes them for those tasks before it runs anything.",
     )
 
 
@@ -1731,6 +1841,9 @@ ToAgentMessage = Union[
     Resume,
     Decide,
     BlokRefused,
+    RequestLock,
+    RequestUnlock,
+    LocksResponse,
     Collect,
     ProtocolError,
     Bounce,
@@ -1771,6 +1884,10 @@ FromAgentMessage = (
     | StateSnapshot
     | Lock
     | Unlock
+    | RequestLocks
+    | ReleaseLocks
+    | Waiting
+    | Placement
     | PoseReport
     | SessionInit
     | AssignRequest

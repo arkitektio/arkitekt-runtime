@@ -43,14 +43,13 @@ async def test_a_carry_travels_by_name_and_arrives_bound() -> None:
         "mover": "arm",
         "source": "bench.left",
         "target": "scope.stage",
-        "thing": None,
     }
 
     bound = await expand_inputs(
         action.definition,
         {
             "thing": args["thing"] | {"object": "7"},
-            "route": args["route"] | {"handle": "bench to stage", "thing": "7"},
+            "route": args["route"] | {"handle": "bench to stage"},
         },
         registry,
         SimpleNamespace(),  # type: ignore[arg-type]

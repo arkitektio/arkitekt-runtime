@@ -65,6 +65,12 @@ class LockHost(Protocol):
     Implemented by the agent and used by :class:`~rekuest.agents.lock.TaskLock`.
     """
 
+    async def areport_waiting(
+        self, task: str, lock: str | None = None, held_by: str | None = None
+    ) -> None:
+        """Report that a task has to wait for ``lock``, or (without one) waits no more."""
+        ...
+
     async def alock(self, key: str, task: str) -> None:
         """Report that a task has acquired a lock."""
         ...
@@ -79,7 +85,26 @@ class LockHost(Protocol):
 
 
 @runtime_checkable
-class ActorContext(Shelver, LockHost, Capturable, Protocol):
+class LockRequester(Protocol):
+    """Asks for locks of others for its tasks, and says where the things they move are."""
+
+    async def arequest_locks(
+        self, task: str, locks: "Sequence[messages.LockRef]"
+    ) -> str:
+        """Wait until ``task`` has all of ``locks``; the request to release them by."""
+        ...
+
+    async def arelease_locks(self, task: str, request: str) -> None:
+        """``task`` is done with what it asked for in ``request``."""
+        ...
+
+    async def areport_placement(self, report: "messages.Placement") -> None:
+        """Say where a thing the task moves is."""
+        ...
+
+
+@runtime_checkable
+class ActorContext(Shelver, LockHost, LockRequester, Capturable, Protocol):
     """Everything a running actor needs from the agent above it — and nothing more.
 
     Deliberately excludes the agent's own lifecycle (``aprovide`` / ``aconnect`` /

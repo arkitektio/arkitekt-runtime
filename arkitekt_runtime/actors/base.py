@@ -188,7 +188,11 @@ class Actor(BaseModel):
 
     @contextlib.asynccontextmanager
     async def sync_context(
-        self, task_id: str, interface: str, extra_locks: Iterable[str] = ()
+        self,
+        task_id: str,
+        interface: str,
+        extra_locks: Iterable[str] = (),
+        above: Mapping[str, str] | None = None,
     ) -> AsyncIterator[None]:
         """Context manager that holds the actor's locks while an assignment runs.
 
@@ -207,6 +211,7 @@ class Actor(BaseModel):
             extra_locks: Keys held beside the actor's own for this assignment: the
                 locks of the states its ``state_requires`` test, so the state cannot
                 change between the test and the run. Taken in the same sorted group.
+            above: The locks a task above this one has, by key: it runs under them.
 
         Yields:
             None after all locks are acquired.
@@ -220,6 +225,7 @@ class Actor(BaseModel):
                 lock_group = LockGroup(
                     locks=self.agent.get_locks_for_keys(keys),
                     task_id=task_id,
+                    above=above,
                 )
                 await stack.enter_async_context(lock_group)
 

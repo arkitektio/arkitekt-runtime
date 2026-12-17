@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
 from arkitekt_spec.declare.errors import STATE_PRECONDITION, NonDeterministicWorkflow
+from arkitekt_spec.declare.routes import Trajectory
 from arkitekt_spec.declare.structures.errors import SerializationError
 from koil.bridge import iterate_threaded, run_threaded  # type: ignore
 
@@ -12,6 +13,7 @@ from arkitekt_runtime import messages
 from arkitekt_runtime.actors.base import SerializingActor
 from arkitekt_runtime.actors.debug import capture_to_list
 from arkitekt_runtime.actors.helper import AssignmentHelper
+from arkitekt_runtime.locks import AgentMover
 from arkitekt_runtime.messages import Assign
 from arkitekt_runtime.postmans.types import ReplaysCalls
 from arkitekt_runtime.structures.serialization.actor import (
@@ -72,7 +74,10 @@ class FunctionalActor(SerializingActor):
         )
 
         async with self.sync_context(
-            assignment.task, assignment.interface, self.state_locks(assignment)
+            assignment.task,
+            assignment.interface,
+            self.state_locks(assignment),
+            {held.key: held.task for held in assignment.held_locks},
         ):
             unmet = await self.aunmet_state_requires(assignment)
             if unmet:
@@ -108,6 +113,10 @@ class FunctionalActor(SerializingActor):
                     )
                 )
                 return
+
+            for value in input_kwargs.values():
+                if isinstance(value, Trajectory):
+                    value.moved_by(AgentMover(self.agent, assignment.task))
 
             context_kwargs, state_kwargs = await self.aget_locals(assignment)
             task = Task(AssignmentHelper(assignment=assignment, actor=self))

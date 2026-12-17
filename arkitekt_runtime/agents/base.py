@@ -15,7 +15,14 @@ import logging
 import time
 import uuid
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Coroutine,
+    Iterator,
+    Sequence,
+)
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -79,6 +86,7 @@ from arkitekt_runtime.agents.journal import (
 from arkitekt_runtime.agents.lock import TaskLock
 from arkitekt_runtime.agents.policy import ConnectionPolicy
 from arkitekt_runtime.agents.transport.types import AgentTransport, HandshakeParams
+from arkitekt_runtime.locks import LockRefused
 from arkitekt_runtime.postmans.types import ReplaysCalls
 from arkitekt_runtime.state.expand import aexpand_state
 from arkitekt_runtime.state.observable import Mutation, adopt, evented
@@ -301,6 +309,15 @@ class BaseAgent(KoiledModel):
     _connected_event: asyncio.Event = PrivateAttr(default_factory=asyncio.Event)
     # What the backend said it reads beyond the base protocol, on the last Init.
     _backend_features: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _lock_requests: "dict[str, asyncio.Future[str | None]]" = PrivateAttr(
+        default_factory=lambda: {}  # type: ignore[return-value]
+    )
+    """What tasks wait for of others' locks, by request; the answer is why not, or ``None``."""
+    _loans: "dict[tuple[str, str], tuple[bool, asyncio.Task[None]]]" = PrivateAttr(
+        default_factory=lambda: {}  # type: ignore[return-value]
+    )
+    """What is under way of giving a lock to a task of another agent (``True``), or having it back."""
+    _kept_lent: bool = PrivateAttr(default=False)
     _warned_no_pose: bool = PrivateAttr(default=False)
     """Set when the server acknowledges the agent (an ``Init`` message is received)."""
     _receiver: AsyncIterator[messages.ToAgentMessage] | None = PrivateAttr(default=None)
@@ -441,8 +458,9 @@ class BaseAgent(KoiledModel):
     async def alock(self, key: str, task: str) -> None:
         """Tell the backend a task has acquired a lock.
 
-        These were silent no-ops on this class, so only the FastAPI agent actually
-        reported locks; ``Lock``/``Unlock`` are part of the protocol for every agent.
+        Not to one that grants locks across agents: there, ``LOCK`` answers a request,
+        and what this agent's own tasks use is its own business. A served agent's clients
+        see it.
 
         Best-effort on purpose: mutual exclusion is provided by the local
         :class:`~rekuest.agents.lock.TaskLock`, and this only *tells* the backend
@@ -450,14 +468,33 @@ class BaseAgent(KoiledModel):
         failed report is logged rather than raised — otherwise an unreachable backend would
         stop the app from running work it can serialise perfectly well on its own.
         """
-        await self._areport_lock(messages.Lock(key=key, task=task))
+        if messages.FEATURE_LOCKS not in self._backend_features:
+            await self._areport_lock(messages.Lock(key=key, task=task))
 
     async def aunlock(self, key: str, task: str | None = None) -> None:
         """Tell the backend a task (``task``, the holder) has released a lock.
-        Best-effort, as :meth:`alock`."""
-        await self._areport_lock(messages.Unlock(key=key, task=task))
+        As :meth:`alock`."""
+        if messages.FEATURE_LOCKS not in self._backend_features:
+            await self._areport_lock(messages.Unlock(key=key, task=task))
 
-    async def _areport_lock(self, message: "messages.Lock | messages.Unlock") -> None:
+    async def areport_waiting(
+        self, task: str, lock: str | None = None, held_by: str | None = None
+    ) -> None:
+        """Tell the backend that a task has to wait for ``lock`` of this agent, or (without
+        one) waits no more. Best-effort, as :meth:`alock`."""
+        if messages.FEATURE_LOCKS not in self._backend_features or is_probe_task(task):
+            return
+        await self._areport_lock(
+            messages.Waiting(
+                task=task,
+                lock=lock,
+                held_by=None if is_probe_task(held_by) else held_by,
+            )
+        )
+
+    async def _areport_lock(
+        self, message: "messages.Lock | messages.Unlock | messages.Waiting"
+    ) -> None:
         """Send a lock report, logging rather than raising if it cannot go out.
 
         Through the ordered path like every report, so a task's ``LOCK`` comes after
@@ -471,12 +508,108 @@ class BaseAgent(KoiledModel):
         try:
             await self._adispatch(message)
         except Exception:
-            logger.warning(
-                "Failed to report %s for key %s",
-                type(message).__name__,
-                message.key,
-                exc_info=True,
-            )
+            logger.warning("Failed to report %s", message, exc_info=True)
+
+    # ------------------------------------------------------------------ locks of others
+
+    async def arequest_locks(self, task: str, locks: Sequence[messages.LockRef]) -> str:
+        """Wait until ``task`` has all of ``locks`` of others (RFC-2, Part 6c).
+
+        Returns:
+            The request, to give them back by (:meth:`arelease_locks`).
+
+        Raises:
+            LockRefused: If it can never have them, or this backend grants none.
+        """
+        if is_probe_task(task):
+            raise LockRefused("A probe cannot hold locks: assign a task instead.")
+        if messages.FEATURE_LOCKS not in self._backend_features:
+            raise LockRefused("This server grants no locks: it is older than that.")
+        request = messages.RequestLocks(task=task, locks=list(locks))
+        answer = asyncio.get_running_loop().create_future()
+        self._lock_requests[request.id] = answer
+        try:
+            await self._adispatch(request)
+            error = await answer
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self.arelease_locks(task, request.id)
+            raise
+        finally:
+            self._lock_requests.pop(request.id, None)
+        if error is not None:
+            raise LockRefused(error)
+        return request.id
+
+    async def arelease_locks(self, task: str, request: str) -> None:
+        """``task`` is done with the locks of ``request``."""
+        await self._adispatch(messages.ReleaseLocks(task=task, request=request))
+
+    async def areport_placement(self, report: messages.Placement) -> None:
+        """Say where a thing a task moves is."""
+        await self._adispatch(report)
+
+    def _process_lock_message(
+        self,
+        message: "messages.RequestLock | messages.RequestUnlock | messages.LocksResponse",
+    ) -> None:
+        if isinstance(message, messages.LocksResponse):
+            answer = self._lock_requests.get(message.request)
+            if answer is not None and not answer.done():
+                answer.set_result(message.error)
+            return
+        lock = self.locks.get(message.key)
+        if lock is None:
+            logger.error("Asked for a lock this app does not have: %s", message.key)
+            return
+        loan = (message.key, message.task)
+        wanted = isinstance(message, messages.RequestLock)
+        lending, before = self._loans.get(loan, (False, None))
+        if wanted and lending:
+            return  # asked again while it waits
+        if lending and before is not None:
+            before.cancel()
+        step = self._alend if wanted else self._atake_back
+        running = asyncio.create_task(self._aafter(before, step(lock, message.task)))
+        self._loans[loan] = (wanted, running)
+
+        def forget(done: "asyncio.Task[None]") -> None:
+            if self._loans.get(loan, (False, None))[1] is done:
+                del self._loans[loan]
+
+        running.add_done_callback(forget)
+
+    @staticmethod
+    async def _aafter(
+        before: "asyncio.Task[None] | None", step: Coroutine[Any, Any, None]
+    ) -> None:
+        """One after the other: a task that asks again at once gets it after it was back."""
+        try:
+            if before is not None:
+                await asyncio.wait([before])
+        except BaseException:
+            step.close()
+            raise
+        await step
+
+    async def _alend(self, lock: TaskLock, task: str) -> None:
+        if lock.lent_to != task:
+            await lock.lend(task)
+        await self._adispatch(messages.Lock(key=lock.lock_key, task=task))
+
+    async def _atake_back(self, lock: TaskLock, task: str) -> None:
+        await lock.take_back(task)
+        await self._adispatch(messages.Unlock(key=lock.lock_key, task=task))
+
+    async def _akeep_lent(self, locks: Sequence[messages.HeldLock]) -> None:
+        """The first ``Init`` of this process: what its predecessor lent is still lent."""
+        if self._kept_lent:
+            return
+        self._kept_lent = True
+        for held in locks:
+            lock = self.locks.get(held.key)
+            if lock is not None and not lock.lock.locked():
+                await lock.lend(held.task)
 
     async def areport_pose(self, report: "messages.PoseReport") -> None:
         """Tell the backend where the body of this (movable) agent is.
@@ -960,6 +1093,11 @@ class BaseAgent(KoiledModel):
             await self._aanswer_inquiry(message)
         elif isinstance(message, messages.BlokRefused):
             await self._aprocess_blok_refused(message)
+        elif isinstance(
+            message,
+            (messages.RequestLock, messages.RequestUnlock, messages.LocksResponse),
+        ):
+            self._process_lock_message(message)
         elif isinstance(message, messages.Collect):
             for key in message.drawers:
                 await self.acollect(key)
@@ -982,6 +1120,7 @@ class BaseAgent(KoiledModel):
                 logger.info("Ignoring the Init of a connection that is gone")
                 return
             self._backend_features = frozenset(message.features)
+            await self._akeep_lent(message.locks)
             self._record_init(message)
             for diagnostic in message.diagnostics:
                 where = f" (at {diagnostic.path})" if diagnostic.path else ""
@@ -1307,7 +1446,12 @@ class BaseAgent(KoiledModel):
     # ----------------------------------------------------------------- caller
 
     def _fail_pending_requests(self, error: Exception) -> None:
-        """Fail whatever this agent is still waiting on its backend for (none in the core)."""
+        """Fail whatever this agent is still waiting on its backend for."""
+        for answer in self._lock_requests.values():
+            if not answer.done():
+                answer.set_exception(error)
+        for _, loan in list(self._loans.values()):
+            loan.cancel()
 
     async def atear_down(self) -> None:
         """Tears down the agent. This is used to tear down the agent
@@ -2281,7 +2425,7 @@ class BaseAgent(KoiledModel):
             session_id=self.current_session,
             declaration=declaration,
             supervisor=self.supervisor,
-            features=[messages.FEATURE_STATE_REQUIRES],
+            features=[messages.FEATURE_STATE_REQUIRES, messages.FEATURE_LOCKS],
             hardware=await asyncio.to_thread(detect_hardware),
             tasks=self.known_tasks(),
         )
