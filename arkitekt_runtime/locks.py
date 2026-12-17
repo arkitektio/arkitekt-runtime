@@ -1,11 +1,13 @@
 """Locks a task asks for (RFC-2, Part 6c): another agent's, a thing's, a slot's."""
 
+import asyncio
 import logging
 from types import TracebackType
 
 from arkitekt_spec.declare.locks import Lock
 from arkitekt_spec.declare.routes import Trajectory
 from koil import unkoil
+from koil.errors import ThreadCancelledError
 
 from arkitekt_runtime import messages
 from arkitekt_runtime.actors.types import LockRequester
@@ -67,6 +69,9 @@ class RequestedLocks(Lock):
         except BaseException:
             if error is None:
                 raise
+            # A cancelled task says nothing any more: the server frees them as it ends.
+            if isinstance(error, (asyncio.CancelledError, ThreadCancelledError)):
+                return
             logger.warning("Could not give the locks back", exc_info=True)
 
     async def __aenter__(self) -> None:
