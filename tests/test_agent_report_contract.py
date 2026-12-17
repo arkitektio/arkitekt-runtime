@@ -70,7 +70,7 @@ def test_numbered_frames_go_out_exactly_as_the_fixture(frame: dict[str, Any]) ->
 @pytest.mark.parametrize("frame", _cases("to_agent"))
 def test_every_frame_to_the_agent_round_trips(frame: dict[str, Any]) -> None:
     message = TO_AGENT.validate_python(frame)
-    assert message.model_dump(mode="json", by_alias=True, exclude_none=True) == frame
+    assert message.model_dump(mode="json", by_alias=True, exclude_unset=True) == frame
 
 
 def test_the_fixture_steps_are_what_the_journal_numbers() -> None:
