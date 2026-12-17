@@ -94,6 +94,36 @@ class SlotNameInput(BaseModel):
     )
 
 
+class ActionNameInput(BaseModel):
+    """An action of the bound agent, for a method the implementation calls otherwise."""
+
+    name: str = Field(description="The method the implementation calls: 'carry'.")
+    action: str = Field(description="The agent's action it means, by key: 'transport'.")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
+    )
+
+
+class StateNameInput(BaseModel):
+    """A state of the bound agent, for a state the implementation reads otherwise."""
+
+    name: str = Field(description="The state the implementation reads: 'position'.")
+    state: str = Field(description="The agent's state it means, by key or interface.")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
+    )
+
+
+class LockNameInput(BaseModel):
+    """A lock of the bound agent, for a lock the implementation asks for otherwise."""
+
+    name: str = Field(description="The lock the implementation asks for: 'motion'.")
+    lock: str = Field(description="The agent's lock it means, by key: 'axes'.")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
+    )
+
+
 class MappedAgentInput(BaseModel):
     """The input for mapping actions to implementations in a agent."""
 
@@ -106,6 +136,18 @@ class MappedAgentInput(BaseModel):
     slots: tuple[SlotNameInput, ...] | None = Field(
         default=None,
         description="Slots of this agent under other names than the implementation's. A name left out means the agent's slot of that name.",
+    )
+    actions: tuple[ActionNameInput, ...] | None = Field(
+        default=None,
+        description="Its actions for methods the implementation names otherwise. A method left out means the action it demands.",
+    )
+    states: tuple[StateNameInput, ...] | None = Field(
+        default=None,
+        description="Its states for names the implementation reads otherwise. A name left out means the state it demands.",
+    )
+    locks: tuple[LockNameInput, ...] | None = Field(
+        default=None,
+        description="Its locks for names the implementation asks for otherwise. A name left out means the lock of that key.",
     )
     model_config = ConfigDict(
         frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True

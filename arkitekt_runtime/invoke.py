@@ -38,9 +38,12 @@ from arkitekt_runtime.structures.serialization.postman import (
     ashrink_args,
 )
 from arkitekt_runtime.types import (
+    ActionNameInput,
+    LockNameInput,
     MappedAgentInput,
     ResolvedDependencyInput,
     SlotNameInput,
+    StateNameInput,
     TaskPolicy,
 )
 
@@ -63,14 +66,18 @@ AgentTarget = str | _Identified
 
 @dataclass(frozen=True)
 class Bind:
-    """An agent to pin, whose slots the implementation names otherwise.
+    """An agent to pin, whose slots, actions, states or locks the implementation names otherwise.
 
-    ``Bind(bench, slots={"left": "tray_a"})``: the implementation's ``bench.left`` is the
-    bench's ``tray_a``. A family maps to a family (``{"rack": "positions"}``).
+    ``Bind(bench, slots={"left": "tray_a"}, actions={"carry": "transport"})``: the
+    implementation's ``bench.left`` is the bench's ``tray_a``, its ``bench.carry`` the
+    bench's ``transport``. A family maps to a family (``{"rack": "positions"}``).
     """
 
     agent: AgentTarget
     slots: Mapping[str, str] = field(default_factory=dict)
+    actions: Mapping[str, str] = field(default_factory=dict)
+    states: Mapping[str, str] = field(default_factory=dict)
+    locks: Mapping[str, str] = field(default_factory=dict)
 
 
 #: The agents a call pins its dependencies to, by key: one, or several for a family.
@@ -145,10 +152,20 @@ def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | Non
 def _mapped(key: str, agent: "AgentTarget | Bind") -> MappedAgentInput:
     if not isinstance(agent, Bind):
         return MappedAgentInput(key=key, agent=coerce_id(agent))
-    slots = tuple(
-        SlotNameInput(name=name, slot=slot) for name, slot in agent.slots.items()
+    return MappedAgentInput(
+        key=key,
+        agent=coerce_id(agent.agent),
+        slots=tuple(SlotNameInput(name=n, slot=s) for n, s in agent.slots.items())
+        or None,
+        actions=tuple(
+            ActionNameInput(name=n, action=a) for n, a in agent.actions.items()
+        )
+        or None,
+        states=tuple(StateNameInput(name=n, state=s) for n, s in agent.states.items())
+        or None,
+        locks=tuple(LockNameInput(name=n, lock=k) for n, k in agent.locks.items())
+        or None,
     )
-    return MappedAgentInput(key=key, agent=coerce_id(agent.agent), slots=slots or None)
 
 
 async def _aiterate_raw(
