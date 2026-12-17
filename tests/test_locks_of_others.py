@@ -117,6 +117,7 @@ async def test_moving_takes_the_locks_and_says_where_the_thing_is(
     request = await answering
     assert request.locks == [
         messages.LockRef(agent="12", key="moving"),
+        messages.LockRef(slot="3"),
         messages.LockRef(slot="7"),
     ]
     assert [(p.state, p.slot) for p in transport.of_type(messages.Placement)] == [
@@ -128,6 +129,74 @@ async def test_moving_takes_the_locks_and_says_where_the_thing_is(
         }[ends],
     ]
     assert [r.request for r in transport.of_type(messages.ReleaseLocks)] == [request.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["there", "unsure", "stayed"])
+async def test_it_takes_a_thing_into_its_gripper_and_puts_it_down(
+    agent: BaseAgent, transport: MemoryAgentTransport, ends: str
+) -> None:
+    _knows_locks(agent)
+    asked: list[str] = []
+
+    async def grant() -> None:
+        while True:
+            for request in transport.of_type(messages.RequestLocks):
+                if request.id not in asked:
+                    asked.append(request.id)
+                    answer = messages.LocksResponse(
+                        request=request.id, task=request.task
+                    )
+                    await agent.process(answer)
+            await asyncio.sleep(0)
+
+    def given_back() -> list[int]:
+        return [
+            asked.index(r.request) for r in transport.of_type(messages.ReleaseLocks)
+        ]
+
+    route = Trajectory(handle="a", source="3", target="7")
+    route.moved_by(AgentMover(agent, "t"))
+    thing: Any = SimpleNamespace(id="12")
+    with pytest.raises(RuntimeError, match="not taken"):
+        route.putting(thing)
+    granting = asyncio.create_task(grant())
+    async with route.taking(thing, into="gripper"):
+        pass
+    # The source slot is free, the thing still its own.
+    assert given_back() == [0]
+    with pytest.raises(RuntimeError, match="self.gripper already"):
+        route.taking(thing, into="gripper")
+    try:
+        async with route.putting(thing):
+            if ends == "stayed":
+                route.stayed()
+            if ends == "unsure":
+                raise ValueError(ends)
+    except ValueError:
+        pass
+    granting.cancel()
+
+    moving, own = (
+        messages.LockRef(agent="12", key="moving"),
+        messages.LockRef(slot="self.gripper"),
+    )
+    assert [r.locks for r in transport.of_type(messages.RequestLocks)] == [
+        [moving, messages.LockRef(slot="3"), own],
+        [moving, own],
+        [messages.LockRef(slot="7")],
+    ]
+    assert given_back() == ([0, 2] if ends == "stayed" else [0, 2, 1])
+    assert [(p.state, p.slot) for p in transport.of_type(messages.Placement)] == [
+        ("MOVING", "self.gripper"),
+        ("PLACED", "self.gripper"),
+        ("MOVING", "7"),
+        {
+            "there": ("PLACED", "7"),
+            "unsure": ("UNSURE", None),
+            "stayed": ("PLACED", "self.gripper"),
+        }[ends],
+    ]
 
 
 @pytest.mark.asyncio

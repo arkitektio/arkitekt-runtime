@@ -836,7 +836,8 @@ class PoseReport(JournaledMessage):
 
 class LockRef(BaseModel):
     """A lock to ask for: a dependency's (``dependency``, ``key``), that of a thing the task was
-    handed (``agent``, ``key``), or the ``slot`` its route goes to."""
+    handed (``agent``, ``key``), or a ``slot``: one of its route's (an id), or the agent's own
+    (``self.gripper``)."""
 
     model_config = ConfigDict(frozen=True)
     dependency: str | None = None
@@ -883,7 +884,8 @@ class Placement(JournaledMessage):
     thing: str
     state: PoseState
     slot: str | None = Field(
-        default=None, description="Where it is, or where it is going (its id)."
+        default=None,
+        description="Where it is, or where it is going: its id, or `self.gripper`.",
     )
 
 
