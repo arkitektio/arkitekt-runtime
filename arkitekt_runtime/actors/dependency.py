@@ -182,7 +182,9 @@ class AgentDependencyProxy:
         """
         action = self._protocol.actions.get(name)
         if action is None:
-            if name in self._protocol.locks:
+            # Every thing has that one (`Thing.moving`).
+            moving = self._protocol.thing is not None and name == "moving"
+            if moving or name in self._protocol.locks:
                 return RequestedLocks(
                     self._agent,
                     self._task.id,

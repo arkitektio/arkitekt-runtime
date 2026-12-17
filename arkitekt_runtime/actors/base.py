@@ -899,7 +899,7 @@ class SerializingActor(Actor):
         kwargs.update(
             {key: self.agent.app_context for key in wanted.app_context_variables}
         )
-        # A route is bound when it is used (`with route.moving(thing)`), not here.
+        # A route is bound when the robot is called with it (`arm.carry(holder, route)`), not here.
         kwargs.update(
             {
                 key: trajectory(route, multi)

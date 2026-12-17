@@ -5,13 +5,23 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from arkitekt_spec.actions import LockDefinitionInput, LockImplementationInput
+from arkitekt_spec.actions import (
+    LockDefinitionInput,
+    LockImplementationInput,
+    ThingDesignInput,
+)
+from arkitekt_spec.declare.declare import DeclaredAgentProtocol
 from arkitekt_spec.declare.routes import Trajectory
+from arkitekt_spec.declare.structures.registry import StructureRegistry
+from arkitekt_spec.declare.things import Thing
 
 from arkitekt_runtime import messages
+from arkitekt_runtime.actors.dependency import AgentDependencyProxy
+from arkitekt_runtime.actors.helper import AssignmentHelper
 from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.agents.lock import LockGroup, TaskLock
 from arkitekt_runtime.locks import AgentMover, LockRefused
+from arkitekt_runtime.task import Task
 from tests.test_agent_message_routing import (  # noqa: F401 -- its fixtures
     MemoryAgentTransport,
     agent,
@@ -211,3 +221,41 @@ async def test_a_refused_lock_raises_why(
     await _answered(agent, transport, "holder is not in bench.left: put it there.")
     with pytest.raises(LockRefused, match="put it there"):
         await asking
+
+
+class Plate(Thing):
+    """A plate."""
+
+
+@pytest.mark.asyncio
+async def test_a_run_keeps_a_thing_it_depends_on(
+    agent: BaseAgent, transport: MemoryAgentTransport
+) -> None:
+    _knows_locks(agent)
+    registry = StructureRegistry()
+    assign = messages.Assign(
+        task="run",
+        action="1",
+        implementation="1",
+        interface="load",
+        args={},
+        user="u",
+        org="o",
+    )
+    plate = AgentDependencyProxy(
+        "plate",
+        DeclaredAgentProtocol(Plate, registry, thing=ThingDesignInput(label="plate")),
+        task=Task(AssignmentHelper.model_construct(assignment=assign, actor=None)),
+        agent=agent,
+        structure_registry=registry,
+    )
+
+    async def keep() -> None:
+        async with plate.moving:
+            pass
+
+    keeping = asyncio.create_task(keep())
+    request = await _answered(agent, transport, None)
+    await keeping
+    (wanted,) = request.locks
+    assert (wanted.dependency, wanted.key) == ("plate", "moving")
