@@ -117,6 +117,8 @@ class Actor(BaseModel):
     """Each running task's mutation: the one thing all of its state views write as."""
     _owed_ends: dict[str, messages.FromAgentMessage] = PrivateAttr(default_factory=dict)
     """The end each task being stopped is to be reported with, until it is (see :meth:`_astop`)."""
+    _stops: dict[str, asyncio.Task[None]] = PrivateAttr(default_factory=dict)
+    """Each task being stopped on the backend's request (see :meth:`_stop_soon`)."""
     stop_grace: float = Field(
         default=5.0,
         description="How long (seconds) a task being stopped is given to unwind before "
@@ -412,7 +414,7 @@ class Actor(BaseModel):
         that stopped as asked).
         """
         grace = self.stop_grace if grace is None else grace
-        self._owed_ends[task_id] = end
+        self._owed_ends.setdefault(task_id, end)
         mutation = self._task_mutations.get(task_id)
         if mutation is not None and mutation.marks is not None:
             # From here on the task is on its way out: what it still writes is cleanup.
@@ -612,6 +614,25 @@ class Actor(BaseModel):
             return True
         return False
 
+    def _stop_soon(
+        self,
+        task_id: str,
+        terminal: type[messages.Cancelled] | type[messages.Interrupted],
+        verb: str,
+    ) -> None:
+        """Stop a task beside the agent's message loop, never in it.
+
+        What the body waits for on its way out (the end of a task it called) comes in
+        through that loop, as does everything for the agent's other tasks. Told again
+        while it unwinds, a task is left to it: ``stop_grace`` bounds its end.
+        """
+        if task_id in self._stops:
+            logger.info("Task %s is already being stopped", task_id)
+            return
+        stop = asyncio.create_task(self._astop_task(task_id, terminal, verb))
+        self._stops[task_id] = stop
+        stop.add_done_callback(lambda _: self._stops.pop(task_id, None))
+
     async def _astop_task(
         self,
         task_id: str,
@@ -727,10 +748,10 @@ class Actor(BaseModel):
             self._running_asyncio_tasks[message.task] = task
 
         elif isinstance(message, messages.Cancel):
-            await self._astop_task(message.task, messages.Cancelled, "cancelled")
+            self._stop_soon(message.task, messages.Cancelled, "cancelled")
 
         elif isinstance(message, messages.Interrupt):
-            await self._astop_task(message.task, messages.Interrupted, "interrupted")
+            self._stop_soon(message.task, messages.Interrupted, "interrupted")
 
         elif isinstance(message, messages.Pause):
             await self.on_pause(message)

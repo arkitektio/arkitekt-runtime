@@ -47,6 +47,15 @@ async def _pump(agent: BaseAgent, count: int) -> None:
         await asyncio.wait_for(loop.__anext__(), timeout=2.0)
 
 
+async def _ended(agent: BaseAgent, task: str) -> None:
+    """Wait for a task that is stopped beside the loop to be over."""
+    for _ in range(200):
+        if task not in agent.running_assignments:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Task {task} is still running")
+
+
 def _errors(transport: MemoryAgentTransport) -> list[str]:
     return [c.error for c in transport.of_type(messages.Critical)]
 
@@ -113,6 +122,7 @@ async def test_a_cancelled_task_unwinds_before_its_end_is_reported(
 
     transport.feed(messages.Cancel(task="task-1"))
     await _pump(agent, 1)
+    await _ended(agent, "task-1")
 
     said = [
         m.message if isinstance(m, messages.Progress) else type(m).__name__
@@ -120,6 +130,61 @@ async def test_a_cancelled_task_unwinds_before_its_end_is_reported(
         if isinstance(m, (messages.Progress, messages.Cancelled))
     ]
     assert said[-2:] == ["put back", "Cancelled"], said
+
+
+@pytest.mark.asyncio
+async def test_the_loop_goes_on_while_a_cancelled_task_unwinds(
+    agent: BaseAgent, transport: MemoryAgentTransport
+) -> None:
+    """A workflow on its way out waits for the end of what it called, which comes in
+    through the loop. Awaited there, the cancel waited for itself."""
+    started, news = asyncio.Event(), asyncio.Event()
+
+    async def awaits_news(x: int) -> int:
+        """On its way out, wait for something the loop brings."""
+        try:
+            started.set()
+            await asyncio.sleep(60)
+        finally:
+            await news.wait()
+        return x
+
+    async def brings_news(x: int) -> int:
+        """What the loop brings."""
+        news.set()
+        return x
+
+    agent.app_registry.register(awaits_news)
+    agent.app_registry.register(brings_news)
+    agent.collect_from_registry()
+
+    def assign(task: str, interface: str) -> messages.Assign:
+        return messages.Assign(
+            task=task,
+            interface=interface,
+            args={"x": 1},
+            implementation="impl-1",
+            action="action-1",
+            reference=task,
+            user="user-1",
+            org="org-1",
+        )
+
+    transport.feed(assign("task-1", "awaits_news"))
+    await _pump(agent, 1)
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    transport.feed(messages.Cancel(task="task-1"))
+    transport.feed(messages.Interrupt(task="task-1"))
+    transport.feed(assign("task-2", "brings_news"))
+    # Not by a timeout of its own: stopping a task swallows a cancellation.
+    reading = asyncio.create_task(_pump(agent, 3))
+    read, _ = await asyncio.wait({reading}, timeout=1.0)
+    assert read, "the loop waits for the cancelled task"
+    await _ended(agent, "task-1")
+
+    assert [m.task for m in transport.of_type(messages.Cancelled)] == ["task-1"]
+    assert not transport.of_type(messages.Interrupted), "one end is enough"
 
 
 @pytest.mark.asyncio
@@ -164,6 +229,7 @@ async def test_interrupt_reaches_the_actor_and_reports_interrupted(
 
     transport.feed(messages.Interrupt(task="task-1"))
     await _pump(agent, 1)
+    await _ended(agent, "task-1")
 
     interrupted = transport.of_type(messages.Interrupted)
     assert interrupted, f"expected an Interrupted report, got {transport.sent}"
