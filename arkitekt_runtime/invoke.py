@@ -17,6 +17,7 @@ references expand through. Every entry point is private: what is public is the t
 """
 
 from collections.abc import AsyncGenerator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Protocol, cast, runtime_checkable
 
 from arkitekt_spec.declare.structures.types import JSONSerializable
@@ -39,10 +40,11 @@ from arkitekt_runtime.structures.serialization.postman import (
 from arkitekt_runtime.types import (
     MappedAgentInput,
     ResolvedDependencyInput,
+    SlotNameInput,
     TaskPolicy,
 )
 
-__all__ = ["AgentTarget", "Bindings"]
+__all__ = ["AgentTarget", "Bind", "Bindings"]
 
 
 @runtime_checkable
@@ -58,8 +60,21 @@ class _Identified(Protocol):
 #: The agent a call is to run on: its id, or anything fetched that carries one.
 AgentTarget = str | _Identified
 
+
+@dataclass(frozen=True)
+class Bind:
+    """An agent to pin, whose slots the implementation names otherwise.
+
+    ``Bind(bench, slots={"left": "tray_a"})``: the implementation's ``bench.left`` is the
+    bench's ``tray_a``. A family maps to a family (``{"rack": "positions"}``).
+    """
+
+    agent: AgentTarget
+    slots: Mapping[str, str] = field(default_factory=dict)
+
+
 #: The agents a call pins its dependencies to, by key: one, or several for a family.
-Bindings = Mapping[str, AgentTarget | Sequence[AgentTarget]]
+Bindings = Mapping[str, AgentTarget | Bind | Sequence[AgentTarget | Bind]]
 
 
 def _resolve_target(
@@ -117,7 +132,7 @@ def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | Non
             key=key,
             auto_resolve=False,
             mapped_agents=tuple(
-                MappedAgentInput(key=key, agent=coerce_id(agent))
+                _mapped(key, agent)
                 for agent in (
                     agents if isinstance(agents, (list, tuple)) else (agents,)
                 )
@@ -125,6 +140,15 @@ def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | Non
         )
         for key, agents in bind.items()
     )
+
+
+def _mapped(key: str, agent: "AgentTarget | Bind") -> MappedAgentInput:
+    if not isinstance(agent, Bind):
+        return MappedAgentInput(key=key, agent=coerce_id(agent))
+    slots = tuple(
+        SlotNameInput(name=name, slot=slot) for name, slot in agent.slots.items()
+    )
+    return MappedAgentInput(key=key, agent=coerce_id(agent.agent), slots=slots or None)
 
 
 async def _aiterate_raw(

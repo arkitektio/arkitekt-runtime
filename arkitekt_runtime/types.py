@@ -80,6 +80,20 @@ class HoldRemember(str, Enum):
     __str__ = str.__str__
 
 
+class SlotNameInput(BaseModel):
+    """A slot of the bound agent, under the name the implementation uses for it."""
+
+    name: str = Field(
+        description="The slot as the implementation names it: 'left', or a family's 'rack'."
+    )
+    slot: str = Field(
+        description="The agent's own slot it means: 'tray_a', or a family's 'positions'."
+    )
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
+    )
+
+
 class MappedAgentInput(BaseModel):
     """The input for mapping actions to implementations in a agent."""
 
@@ -88,6 +102,10 @@ class MappedAgentInput(BaseModel):
     )
     agent: ID = Field(
         description="The agent ID to map the actions to. This is used to identify the agent in the system."
+    )
+    slots: tuple[SlotNameInput, ...] | None = Field(
+        default=None,
+        description="Slots of this agent under other names than the implementation's. A name left out means the agent's slot of that name.",
     )
     model_config = ConfigDict(
         frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
