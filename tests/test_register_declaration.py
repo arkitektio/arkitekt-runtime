@@ -37,7 +37,8 @@ async def test_register_carries_slots_and_footprint(
 
     declaration = (await agent.aget_handshake_params()).declaration
 
-    insert, stage = declaration.slots or ()
+    assert declaration is not None and declaration.slots is not None
+    insert, stage = declaration.slots
     assert insert["name"] == "insert"
     assert stage["anchor"] == "stage"
     assert stage["reachable_when"] == [

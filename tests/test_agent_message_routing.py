@@ -20,19 +20,6 @@ from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.local import MemoryAgentTransport
 
 
-@pytest.fixture()
-def transport() -> MemoryAgentTransport:
-    return MemoryAgentTransport()
-
-
-@pytest.fixture()
-def agent(transport: MemoryAgentTransport) -> BaseAgent:
-    """A bare agent with its own registry, so nothing leaks between tests."""
-    return BaseAgent(
-        name="routing-test", transport=transport, app_registry=AppRegistry()
-    )
-
-
 async def _run_loop(agent: BaseAgent) -> AsyncIterator[None]:
     """Drive process() over the transport stream, as aloop does."""
     async for message in agent.transport.areceive():

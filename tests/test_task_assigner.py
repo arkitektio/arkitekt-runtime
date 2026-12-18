@@ -5,7 +5,7 @@ from arkitekt_runtime.actors.helper import AssignmentHelper
 from arkitekt_runtime.task import Task
 
 
-def _task(**overrides: object) -> Task:
+def _task(**overrides: str) -> Task:
     assign = messages.Assign(
         interface="i",
         task="t",

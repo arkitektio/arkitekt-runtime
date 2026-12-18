@@ -1,4 +1,5 @@
 import pytest
+from arkitekt_spec.declare.app import AppRegistry
 from arkitekt_spec.declare.structures.registry import StructureRegistry
 
 from arkitekt_runtime.agents.base import BaseAgent
@@ -55,3 +56,16 @@ def mock_shelver() -> MockShelver:
 def mock_agent() -> BaseAgent:
     """An agent over an in-memory transport, with a registry of its own."""
     return BaseAgent(transport=MemoryAgentTransport(), name="Test")
+
+
+@pytest.fixture()
+def transport() -> MemoryAgentTransport:
+    return MemoryAgentTransport()
+
+
+@pytest.fixture()
+def agent(transport: MemoryAgentTransport) -> BaseAgent:
+    """A bare agent with its own registry, so nothing leaks between tests."""
+    return BaseAgent(
+        name="routing-test", transport=transport, app_registry=AppRegistry()
+    )

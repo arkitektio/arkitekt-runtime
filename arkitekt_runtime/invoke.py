@@ -130,6 +130,15 @@ def _agent_id(agent: "AgentTarget | None", implementation_id: Any) -> ID | None:
     return coerce_id(agent)
 
 
+def _targets(
+    agents: "AgentTarget | Bind | Sequence[AgentTarget | Bind]",
+) -> "Sequence[AgentTarget | Bind]":
+    """The agents a binding names: one, or several (a string is one, not its letters)."""
+    if isinstance(agents, (list, tuple)):
+        return agents
+    return (cast("AgentTarget | Bind", agents),)
+
+
 def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | None:
     """What ``bind`` says on the wire: each dependency key with the agents it is pinned to."""
     if not bind:
@@ -138,12 +147,7 @@ def _bound(bind: "Bindings | None") -> tuple[ResolvedDependencyInput, ...] | Non
         ResolvedDependencyInput(
             key=key,
             auto_resolve=False,
-            mapped_agents=tuple(
-                _mapped(key, agent)
-                for agent in (
-                    agents if isinstance(agents, (list, tuple)) else (agents,)
-                )
-            ),
+            mapped_agents=tuple(_mapped(key, agent) for agent in _targets(agents)),
         )
         for key, agents in bind.items()
     )

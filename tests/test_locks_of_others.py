@@ -20,13 +20,9 @@ from arkitekt_runtime.actors.dependency import AgentDependencyProxy
 from arkitekt_runtime.actors.helper import AssignmentHelper
 from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.agents.lock import LockGroup, TaskLock
-from arkitekt_runtime.locks import AgentMover, LockRefused
+from arkitekt_runtime.local import MemoryAgentTransport
+from arkitekt_runtime.locks import AgentMover, LockRefused, RequestedLocks
 from arkitekt_runtime.task import Task
-from tests.test_agent_message_routing import (  # noqa: F401 -- its fixtures
-    MemoryAgentTransport,
-    agent,
-    transport,
-)
 
 
 def _knows_locks(agent: BaseAgent) -> None:
@@ -95,9 +91,13 @@ async def test_a_new_process_takes_what_was_lent(agent: BaseAgent) -> None:
 async def _answered(
     agent: BaseAgent, transport: MemoryAgentTransport, error: str | None
 ) -> messages.RequestLocks:
-    while not (asked := transport.of_type(messages.RequestLocks)):
-        await asyncio.sleep(0)
-    (request,) = asked
+    watcher = transport.watch()
+    try:
+        while not transport.of_type(messages.RequestLocks):
+            await watcher.get()
+    finally:
+        transport.unwatch(watcher)
+    (request,) = transport.of_type(messages.RequestLocks)
     await agent.process(
         messages.LocksResponse(request=request.id, task=request.task, error=error)
     )
@@ -251,7 +251,9 @@ async def test_a_run_keeps_a_thing_it_depends_on(
     )
 
     async def keep() -> None:
-        async with plate.moving:
+        moving = plate.moving
+        assert isinstance(moving, RequestedLocks)
+        async with moving:
             pass
 
     keeping = asyncio.create_task(keep())
