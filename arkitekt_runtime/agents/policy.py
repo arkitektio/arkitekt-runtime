@@ -34,7 +34,7 @@ class Backoff(BaseModel):
         default=2.0, description="Multiplier applied to the delay after each attempt."
     )
     max: float = Field(
-        default=60.0, description="Ceiling for a single delay, in seconds."
+        default=15.0, description="Ceiling for a single delay, in seconds."
     )
     jitter: float = Field(
         default=0.1,
@@ -46,27 +46,32 @@ class Backoff(BaseModel):
 
     def delay_for(self, attempt: int) -> float:
         """The delay to wait before retry number ``attempt`` (0-based)."""
-        raw = min(self.initial * (self.factor**attempt), self.max)
+        try:
+            raw = min(self.initial * (self.factor**attempt), self.max)
+        except OverflowError:  # days of attempts: long past the ceiling
+            raw = self.max
         if not self.jitter:
             return raw
         return max(0.0, raw + raw * random.uniform(-self.jitter, self.jitter))
 
 
 class ConnectionPolicy(BaseModel):
-    """The agent's reconnect budget.
+    """The agent's reconnect budget: unlimited, unless ``max_retries`` sets one.
+
+    An agent runs unattended, so it outlasts a server that is away, however long. What
+    reconnecting cannot help (the agent was blocked, replaced or refused) ends it at once,
+    whatever the budget.
 
     ``max_retries`` bounds *consecutive* failures. What makes that bound meaningful
     is ``reset_after``: the budget is only returned once a connection has stood up
-    for that long. Without it a link that connects and immediately drops resets the
-    counter every cycle and retries forever — which is what the agent did before
-    this policy existed.
+    for that long, so a link that connects and immediately drops uses it up too.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    max_retries: int = Field(
-        default=5,
-        description="Consecutive failed connect attempts tolerated before giving up.",
+    max_retries: int | None = Field(
+        default=None,
+        description="Consecutive failed connect attempts tolerated before giving up. ``None`` never gives up.",
     )
     backoff: Backoff = Field(
         default_factory=Backoff, description="Delay schedule between attempts."
@@ -95,8 +100,6 @@ class ConnectionPolicy(BaseModel):
         default="shutdown",
         description=(
             "What to do once the budget is spent. Only ``shutdown`` (tear the agent "
-            "down, the pre-existing behaviour) is implemented; the field exists so "
-            "that a ``keep_retrying`` mode for unattended field agents can be added "
-            "without changing the signature."
+            "down) is implemented; to keep retrying, leave ``max_retries`` unset."
         ),
     )

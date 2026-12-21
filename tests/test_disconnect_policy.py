@@ -438,9 +438,10 @@ async def test_a_polling_threaded_action_does_stop(
 # -- the agent-level connection policy ---------------------------------------------
 
 
-def test_connection_policy_defaults_are_patient_but_bounded() -> None:
+def test_an_agent_never_gives_up_by_default() -> None:
     policy = ConnectionPolicy()
-    assert policy.max_retries == 5
+    assert policy.max_retries is None
+    assert policy.backoff.delay_for(100_000) <= 15 * 1.1, "however many attempts"
     assert policy.reset_after > 0, (
         "a budget that is refunded by any connect at all is not a budget"
     )

@@ -1209,6 +1209,20 @@ class ProtocolError(Message):
     """ The error message that was raised by the agent"""
 
 
+class Limits(BaseModel):
+    """What a backend takes, said on ``Init``. The agent stays within it."""
+
+    max_frame_bytes: int = Field(
+        description="The largest frame the backend reads. A larger one closes the connection."
+    )
+    send_window: int = Field(
+        description="How many numbered frames may be out and unacknowledged at a time."
+    )
+    heartbeat_interval: float = Field(
+        description="How often the backend sends a heartbeat, in seconds."
+    )
+
+
 class Init(Message):
     """An init message
 
@@ -1242,6 +1256,10 @@ class Init(Message):
     locks: list[HeldLock] = Field(
         default_factory=list,
         description="Which of this agent's locks tasks of other agents have. A process that just started takes them for those tasks before it runs anything.",
+    )
+    limits: Limits | None = Field(
+        default=None,
+        description="What this backend takes. None from one that does not say.",
     )
 
 
