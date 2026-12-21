@@ -22,6 +22,12 @@ from arkitekt_runtime.state.readonly import ReadOnlyStateError, read_only_view
 _REGISTRY = AppRegistry()
 
 
+@_REGISTRY.model
+@dataclass
+class Corner:
+    x: int = 0
+
+
 @_REGISTRY.state
 @dataclass
 class Board:
@@ -30,6 +36,8 @@ class Board:
     count: int = 0
     items: list[int] = field(default_factory=list)
     meta: dict[str, int] = field(default_factory=dict)
+    corner: Corner = field(default_factory=Corner)
+    corners: list[Corner] = field(default_factory=lambda: [Corner()])
 
 
 def _evented_board() -> Board:
@@ -75,6 +83,9 @@ def test_view_reads_are_live_not_a_snapshot() -> None:
         pytest.param(lambda v: v.meta.update({"a": 1}), id="dict-update"),
         pytest.param(lambda v: v.meta.__setitem__("a", 1), id="dict-setitem"),
         pytest.param(lambda v: v.meta.pop("a", None), id="dict-pop"),
+        pytest.param(lambda v: setattr(v.corner, "x", 1), id="nested-write"),
+        pytest.param(lambda v: setattr(v.corners[0], "x", 1), id="item-write"),
+        pytest.param(lambda v: setattr(v.corners.copy()[0], "x", 1), id="copied-item"),
     ],
 )
 def test_every_mutation_path_is_refused(mutate: Callable[[Board], object]) -> None:
@@ -150,6 +161,7 @@ async def test_readonly_annotation_reaches_an_actor_as_a_refusing_view() -> None
     agent = BaseAgent(
         name="ro-actor", transport=MemoryAgentTransport(), app_registry=AppRegistry()
     )
+    agent.app_registry.model(Corner)
     agent.app_registry.state(Board)  # Board is a state of this app too
     transport = agent.transport
     board = _evented_board()

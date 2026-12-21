@@ -39,16 +39,26 @@ _DICT_MUTATORS = frozenset({"update", "setdefault", "pop", "popitem", "clear"})
 class _WriteContainer(ContainerView):
     """A live container view whose changes count as one task's mutation."""
 
-    __slots__ = ("_mutation", "_config")
+    __slots__ = ("_mutation",)
 
     _mutators: frozenset[str] = frozenset()
 
-    def __init__(self, target: Any, mutation: Mutation, config: StateConfig) -> None:  # noqa: ANN401
+    def __init__(self, target: Any, mutation: Mutation) -> None:  # noqa: ANN401
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_mutation", mutation)
-        object.__setattr__(self, "_config", config)
+
+    @property
+    def _config(self) -> StateConfig:
+        # Asked each time: the container may be taken out of the state, or back in.
+        return self._target._config
+
+    def copy(self) -> Any:  # noqa: ANN401
+        """A plain list or dict of the same items, each still shown as this shows it."""
+        return self[:] if isinstance(self, _WriteList) else dict(self.items())  # type: ignore[attr-defined]
 
     def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
+        if isinstance(key, slice):
+            return [_wrap(item, self._mutation) for item in self._target[key]]
         return _wrap(self._target[key], self._mutation)
 
     def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
@@ -145,9 +155,9 @@ def _wrap(value: Any, mutation: Mutation) -> Any:  # noqa: ANN401
     if config is None:
         return value
     if isinstance(value, dict):
-        return _WriteDict(value, mutation, config)
+        return _WriteDict(value, mutation)
     if isinstance(value, list):
-        return _WriteList(value, mutation, config)
+        return _WriteList(value, mutation)
     if hasattr(value, "__dict__"):
         return write_view(value, mutation)
     return value

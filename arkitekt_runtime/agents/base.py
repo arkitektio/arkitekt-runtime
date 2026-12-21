@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import threading
 import time
 import uuid
 import warnings
@@ -89,7 +90,15 @@ from arkitekt_runtime.agents.transport.types import AgentTransport, HandshakePar
 from arkitekt_runtime.locks import LockRefused
 from arkitekt_runtime.postmans.types import ReplaysCalls
 from arkitekt_runtime.state.expand import aexpand_state
-from arkitekt_runtime.state.observable import Mutation, adopt, evented
+from arkitekt_runtime.state.observable import (
+    Mutation,
+    adopt,
+    config_of,
+    evented,
+    let_go,
+    report_again,
+    settle,
+)
 from arkitekt_runtime.state.readonly import read_only_view
 from arkitekt_runtime.state.shrink import ashrink_state
 from arkitekt_runtime.state.write import write_view
@@ -97,6 +106,16 @@ from arkitekt_runtime.structures.serialization.actor import ashrink_return
 from arkitekt_runtime.task_scope import current_task_id, task_id_scope
 
 logger = logging.getLogger(__name__)
+
+
+def _as_sent(value: Any) -> Any:  # noqa: ANN401
+    """A shrunk value as whoever is sent it has it: a copy, its keys strings."""
+    if isinstance(value, dict):
+        return {str(key): _as_sent(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_as_sent(item) for item in value]
+    return value
+
 
 #: How long expanding one persisted state may take (its structures may hit a server).
 PREVIOUS_STATE_TIMEOUT = 10.0
@@ -302,6 +321,12 @@ class BaseAgent(KoiledModel):
     _current_shrunk_states: dict[str, JSONSerializable] = PrivateAttr(
         default_factory=lambda: {}  # type: ignore[return-value]
     )
+    _stale_fields: set[tuple[str, str]] = PrivateAttr(default_factory=set)
+    """Fields of states (by interface and name) of which a change could not be reported:
+    what follows is only told of them again as a whole."""
+    _held_updates: list[QueuedUpdate] | None = PrivateAttr(default=None)
+    """Updates made while the states' baseline is on its way; None when it is not."""
+    _held_updates_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _app_context: AppContext | None = PrivateAttr(default=None)
     _caller_postman: "Postman | None" = PrivateAttr(default=None)
     """What calls to other actions go through, when the runtime wires one in."""
@@ -801,9 +826,12 @@ class BaseAgent(KoiledModel):
             if patch.correlation_id is None and patch.lifecycle is None:
                 # Outside any task: the agent's own phase, if it is in one.
                 patch.lifecycle = self._patch_lifecycle
-        self._event_queue.sync_q.put(
-            QueuedUpdate(interface=interface, patches=list(patches))
-        )
+        update = QueuedUpdate(interface=interface, patches=list(patches))
+        with self._held_updates_lock:
+            if self._held_updates is not None:
+                self._held_updates.append(update)
+                return
+            self._event_queue.sync_q.put(update)
 
     @contextlib.contextmanager
     def _in_lifecycle(self, lifecycle: str) -> Iterator[None]:
@@ -827,14 +855,43 @@ class BaseAgent(KoiledModel):
             )
 
         ops: list[messages.StateOp] = []
+        again: list[str] = []
         for patch in queued.patches:
-            # A value this shrink shelves was shelved by the changing task.
-            with task_id_scope(patch.correlation_id):
-                shrunk_value = await self._ashrink_patch_value(interface, patch)
-            self._aapply_patch_to_shrunk_state(interface, patch, shrunk_value)
+            name = patch.path.split("/", 2)[1]
+            field = (interface, name)
+            whole = patch.path == f"/{name}"
+            if field in self._stale_fields and not whole:
+                # On top of a change nobody was told of, this one means something else.
+                again.append(name)
+                continue
+            try:
+                # A value this shrink shelves was shelved by the changing task.
+                with task_id_scope(patch.correlation_id):
+                    shrunk_value = await self._ashrink_patch_value(interface, patch)
+                self._aapply_patch_to_shrunk_state(interface, patch, shrunk_value)
+            except Exception:
+                logger.error(
+                    "Could not report a change of %s%s; it is reported with the next "
+                    "one that can be",
+                    interface,
+                    patch.path,
+                    exc_info=True,
+                )
+                self._stale_fields.add(field)
+                if not whole:
+                    again.append(name)
+                continue
+            if whole:
+                self._stale_fields.discard(field)
             ops.append(
                 messages.StateOp(op=patch.op, path=patch.path, value=shrunk_value)
             )
+
+        for name in dict.fromkeys(again):
+            # Queued behind what was changed until now, all of which it holds.
+            report_again(self.states[interface], name)
+        if not ops:
+            return
 
         self.global_revision += 1
         if self.global_revision % self.snapshot_interval == 0:
@@ -884,7 +941,7 @@ class BaseAgent(KoiledModel):
             "path": patch.path,
         }
         if patch.op != "remove":
-            patch_document["value"] = shrunk_value
+            patch_document["value"] = _as_sent(shrunk_value)
 
         jsonpatch.apply_patch(
             self._current_shrunk_states[interface],
@@ -1499,6 +1556,11 @@ class BaseAgent(KoiledModel):
         # bounded join below.
         await self.arun_shutdown_hooks()
 
+        # Whoever still changes a state (a thread of the app's) changes the next run's
+        # no more than this one's.
+        for state in self.states.values():
+            let_go(state)
+
         if self._event_queue is not None:
             # Best-effort flush of queued patches before stopping the processor.
             # Bounded by a timeout so teardown can never hang on a patch that was
@@ -1579,6 +1641,7 @@ class BaseAgent(KoiledModel):
         gate = self._task_gates.get(task)
         if gate is not None:
             gate.close()
+        self._settle_states(task)
         self.running_assignments.pop(task, None)
         self.managed_assignments.pop(task, None)
         self._task_reports.pop(task, None)
@@ -1812,6 +1875,7 @@ class BaseAgent(KoiledModel):
                     )
                     return
                 gate.close()
+                self._settle_states(message.task)
             elif not gate.enter():
                 logger.debug("Dropping a report after the end of its task: %s", message)
                 return
@@ -1830,6 +1894,12 @@ class BaseAgent(KoiledModel):
             await asyncio.sleep(0)  # let the processor keep up
         else:
             await self._aemit(message)
+
+    def _settle_states(self, task: str) -> None:
+        """Report what ``task``, which just ended, left within a ``Tolerance``."""
+        if self._event_queue is not None:
+            for state in self.states.values():
+                settle(state, task)
 
     def _gate_of(self, message: messages.FromAgentMessage) -> TaskGate | None:
         """The gate a report has to pass: its task's, for task reports."""
@@ -1975,30 +2045,50 @@ class BaseAgent(KoiledModel):
                 f"{missing_states}"
             )
 
-        for interface, startup_value in hook_return.states.items():
-            # A startup hook returns a plain instance; it becomes evented here,
-            # with this app's rules for the state, and its patches come to this
-            # agent from now on. A change made outside a task (a hook) holds no
-            # locks.
-            declaration = self.app_registry.structure_registry.state_for(
-                self.app_registry.state_interface_classes[interface]
+        # What changes from the moment a state is adopted is not in the baseline: it is
+        # held until the baseline is on its way, and follows it.
+        self._held_updates = []
+        self._stale_fields.clear()
+        try:
+            for interface, startup_value in hook_return.states.items():
+                await self._ainit_state(interface, startup_value)
+            published = self._publish_baseline()
+        finally:
+            with self._held_updates_lock:
+                held, self._held_updates = self._held_updates, None
+                if self._event_queue is not None:
+                    for update in held:
+                        self._event_queue.sync_q.put(update)
+        await published
+
+    async def _ainit_state(self, interface: str, startup_value: AnyState) -> None:
+        # A startup hook returns a plain instance; it becomes evented here,
+        # with this app's rules for the state, and its patches come to this
+        # agent from now on. A change made outside a task (a hook) holds no
+        # locks.
+        declaration = self.app_registry.structure_registry.state_for(
+            self.app_registry.state_interface_classes[interface]
+        )
+        startup_value = evented(startup_value, declaration)
+        if config_of(startup_value) is None:
+            logger.warning(
+                "State %s is a %s, not a dataclass: what changes in it is not reported",
+                interface,
+                type(startup_value).__name__,
             )
-            startup_value = evented(startup_value, declaration)
-            self.states[interface] = startup_value
-            adopt(startup_value, self)
+        self.states[interface] = startup_value
 
-            # Set the state schema that is needed to shrink the state
-            self._interface_stateschema_input_map[interface] = state_schemas[interface]
+        # Set the state schema that is needed to shrink the state
+        self._interface_stateschema_input_map[interface] = (
+            self._collected_state_schemas[interface]
+        )
+        baseline = adopt(startup_value, self)
+        self._current_shrunk_states[interface] = _as_sent(
+            await self.ashrink_state(interface=interface, state=baseline)
+        )
 
-            initial_shrunk_state = await self.ashrink_state(
-                interface=interface,
-                state=startup_value,
-            )
-
-            self._current_shrunk_states[interface] = copy.deepcopy(initial_shrunk_state)
-
-        # TODO: Implement state initialization through dataclass
-
+    def _publish_baseline(self) -> Awaitable[None]:
+        """Say what the states start from; the result is done once it is sent."""
         # The first thing the backend hears about this run is SessionInit: it opens the
         # session row and records these snapshots as its baseline. Sending a StateSnapshot
         # here instead (as this used to) left the session uninitialised — the backend
@@ -2016,11 +2106,10 @@ class BaseAgent(KoiledModel):
         # itself), so a baseline that cannot be published fails the start.
         queue = self._event_queue
         if queue is None:
-            await self._aemit(session_init)
-            return
+            return self._aemit(session_init)
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         queue.async_q.put_nowait(QueuedMessage(message=session_init, waiter=waiter))
-        await waiter
+        return waiter
 
     async def apublish_session_init(
         self, session_init: messages.SessionInit, entry: JournalEntry | None = None

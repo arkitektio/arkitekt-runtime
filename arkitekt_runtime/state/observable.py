@@ -7,7 +7,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Generic,
-    Protocol,
     SupportsIndex,
     TypeVar,
     cast,
@@ -26,6 +25,7 @@ from arkitekt_spec.declare.state.publish import Patch, StateHolder
 from arkitekt_spec.declare.structures.types import StateDeclaration
 
 from arkitekt_runtime.state.gate import TaskClosedError, TaskGate
+from arkitekt_runtime.state.tolerance import tolerances_of
 
 # --- JSON Pointer Utilities (RFC 6901) ---
 
@@ -106,6 +106,26 @@ class StateConfig:
         default_factory=threading.RLock, init=False, compare=False, repr=False
     )
     """Serializes changes: tasks in worker threads write the same instance."""
+    withheld: "dict[tuple[int, str], tuple[Any, Mutation]]" = dataclasses.field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
+    """What tasks changed too little to report (see ``Tolerance``): the part, by it and
+    the field's name, and the change that left it so."""
+    is_loose: bool = dataclasses.field(default=False, init=False, compare=False)
+    """Whether this is the config of what a state no longer holds (see :meth:`loose`)."""
+    _loose: "StateConfig | None" = dataclasses.field(
+        default=None, init=False, compare=False, repr=False
+    )
+
+    @property
+    def loose(self) -> "StateConfig":
+        """The config of what this state held and no longer does: it reports nothing."""
+        if self.is_loose:
+            return self
+        if self._loose is None:
+            self._loose = StateConfig(self.state_name, self.definition)
+            self._loose.is_loose = True
+        return self._loose
 
     @classmethod
     def for_declaration(cls, declaration: StateDeclaration) -> "StateConfig":
@@ -210,6 +230,10 @@ class ContainerView:
 
     __slots__ = ("_target",)
 
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Any:  # noqa: ANN401
+        """Copied or pickled, it is the plain container it shows."""
+        return _detached(self).__reduce_ex__(protocol)
+
 
 def unwrapped(value: Any) -> Any:  # noqa: ANN401
     """The container a view shows, or ``value`` itself when it is no view."""
@@ -240,22 +264,36 @@ def _declared_class(obj: object) -> type:
 
 #: What an evented instance or a view keeps in the instance dict for itself.
 _BOOKKEEPING = frozenset(
-    {"_event_config", "_event_path", "_event_port", "__rekuest_mutations__"}
+    {
+        "_event_config",
+        "_event_path",
+        "_event_port",
+        "_event_within",
+        "_event_reported",
+        "__rekuest_mutations__",
+    }
 )
 
 
-def _detached(value: Any) -> Any:  # noqa: ANN401
-    """``value`` as it is now, plain: a later change of the state does not reach it."""
+def _detached(value: Any, *, reporting: bool = False) -> Any:  # noqa: ANN401
+    """``value`` as it is now, plain: a later change of the state does not reach it.
+
+    ``reporting`` it, whatever was withheld inside it is said with it.
+    """
     value = unwrapped(value)
     if isinstance(value, dict):
-        return {key: _detached(item) for key, item in dict.items(value)}
+        return {
+            key: _detached(item, reporting=reporting) for key, item in dict.items(value)
+        }
     if isinstance(value, list):
-        return [_detached(item) for item in list.__iter__(value)]
+        return [_detached(item, reporting=reporting) for item in list.__iter__(value)]
     if _tracked(value):
+        if reporting:
+            vars(value).pop("_event_reported", None)
         copy = object.__new__(_declared_class(value))
         for name, item in list(vars(value).items()):
             if name not in _BOOKKEEPING:
-                object.__setattr__(copy, name, _detached(item))
+                object.__setattr__(copy, name, _detached(item, reporting=reporting))
         return copy
     return value
 
@@ -288,6 +326,8 @@ def _same(old: Any, new: Any) -> bool:  # noqa: ANN401
             )
         )
     if _tracked(old):
+        if vars(old).get("_event_reported"):
+            return False  # it is not what was reported
         return _declared_class(old) is _declared_class(new) and all(
             _same(
                 object.__getattribute__(old, field.name),
@@ -320,9 +360,12 @@ def _taken_in(value: Any) -> bool:  # noqa: ANN401
     """Whether storing ``value`` makes an instance of the app's a part of the state.
 
     A dict or a list is copied in, a dataclass instance is not: the app goes on changing
-    the state through it, so it is stored also when it equals what was there.
+    the state through it, so it is stored also when it equals what was there. So does
+    what the state held before.
     """
     value = unwrapped(value)
+    if _is_loose(value):
+        return True
     if isinstance(value, dict):
         return any(_taken_in(item) for item in dict.values(value))
     if isinstance(value, list):
@@ -358,6 +401,120 @@ def _move(value: Any, path: str) -> None:  # noqa: ANN401
             )
 
 
+def _is_loose(value: object) -> bool:
+    """Whether ``value`` was a part of a state and is not any more."""
+    if not (isinstance(value, (EventedDict, EventedList)) or _tracked(value)):
+        return False
+    config = config_of(value)
+    return config is not None and config.is_loose
+
+
+def _release(value: Any) -> None:  # noqa: ANN401
+    """The state no longer holds ``value``: what is done to it is not the state's."""
+    if isinstance(value, EventedDict):
+        value._config, value._within = value._config.loose, None
+        for item in dict.values(value):
+            _release(item)
+    elif isinstance(value, EventedList):
+        value._config, value._within = value._config.loose, None
+        for item in list.__iter__(value):
+            _release(item)
+    elif _tracked(value):
+        config = object.__getattribute__(value, "_event_config")
+        object.__setattr__(value, "_event_config", config.loose)
+        object.__setattr__(value, "_event_within", None)
+        vars(value).pop("_event_reported", None)
+        for field in dataclasses.fields(value):
+            _release(object.__getattribute__(value, field.name))
+
+
+def _claim(value: Any, config: StateConfig) -> Any:  # noqa: ANN401
+    """``value`` as a part of the state of ``config``, its place still to be said.
+
+    A state is a tree. What a state holds already (or what a view shows of it) is taken
+    in as a copy, so a part is never in two places and always reports the right one. An
+    instance that is in none, or was taken out, is itself the part from now on.
+    """
+    value = unwrapped(value)
+    if isinstance(value, EventedDict) and value._config.is_loose:
+        value._config = config
+        for key, item in list(dict.items(value)):
+            dict.__setitem__(value, key, _claim(item, config))
+        return value
+    if isinstance(value, dict):
+        items = {key: _claim(item, config) for key, item in dict.items(value)}
+        return EventedDict(items, config, "", None)
+    if isinstance(value, EventedList) and value._config.is_loose:
+        value._config = config
+        for index, item in enumerate(list(list.__iter__(value))):
+            list.__setitem__(value, index, _claim(item, config))
+        return value
+    if isinstance(value, list):
+        return EventedList(
+            [_claim(item, config) for item in list.__iter__(value)], config, "", None
+        )
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if _shown(value) or (_tracked(value) and not _is_loose(value)):
+            value = _detached(value)
+        # Before the class: another thread may write the instance the moment it is evented.
+        object.__setattr__(value, "_event_config", config)
+        if not _tracked(value):
+            object.__setattr__(value, "_event_path", "")
+            object.__setattr__(value, "_event_port", None)
+            object.__setattr__(value, "_event_within", None)
+            object.__setattr__(value, "__class__", _evented_class(type(value)))
+        for field in dataclasses.fields(value):
+            item = object.__getattribute__(value, field.name)
+            object.__setattr__(value, field.name, _claim(item, config))
+    return value
+
+
+def _place(
+    value: Any,  # noqa: ANN401
+    config: StateConfig,
+    path: str,
+    port: ReturnPortInput | None,
+    within: Any,  # noqa: ANN401
+) -> None:
+    """Say where a claimed part is: its path, its port, and the union it is inside."""
+    if isinstance(value, (EventedDict, EventedList)):
+        value._path, value._port, value._within = path, port, within
+        items: Iterable[tuple[Any, Any]] = (
+            dict.items(value)
+            if isinstance(value, EventedDict)
+            else enumerate(list.__iter__(value))
+        )
+    elif _tracked(value):
+        object.__setattr__(value, "_event_path", path)
+        object.__setattr__(value, "_event_port", port)
+        object.__setattr__(value, "_event_within", within)
+        items = [
+            (field.name, object.__getattribute__(value, field.name))
+            for field in dataclasses.fields(value)
+        ]
+    else:
+        return
+    inside = _inside(value)
+    for key, item in items:
+        child_port = _resolve_child_port(config, port, key)
+        _place(item, config, _make_path(path, key), child_port, inside)
+
+
+def _inside(part: Any) -> Any:  # noqa: ANN401
+    """The value of a union port that what ``part`` holds is inside, if it is in one.
+
+    Sent, such a value is wrapped to say which of the union's types it is, so nothing in
+    it can be named by a path of its own: a change in it reports the whole value.
+    """
+    if isinstance(part, (EventedDict, EventedList)):
+        within, port = part._within, part._port
+    else:
+        within, port = vars(part)["_event_within"], vars(part)["_event_port"]
+    if within is None and port is not None and port.kind == PortKind.UNION:
+        return part
+    return within
+
+
 def evented(obj: Any, declaration: StateDeclaration) -> Any:  # noqa: ANN401
     """Make ``obj`` an evented instance of the declared state, with a config of its own.
 
@@ -366,28 +523,102 @@ def evented(obj: Any, declaration: StateDeclaration) -> Any:  # noqa: ANN401
     not changed by being registered, so this is where the rules of the app that
     adopts it are attached.
     """
+    held_by = config_of(obj)
+    if held_by is not None and held_by.publisher is None:
+        _release(obj)  # no agent's (any more): taken as it is, not copied
     return make_evented(obj, StateConfig.for_declaration(declaration), "")
 
 
-def adopt(obj: Any, publisher: StateHolder) -> None:  # noqa: ANN401
-    """An agent takes a state over: its patches go to ``publisher`` from now on."""
+def adopt(obj: Any, publisher: StateHolder) -> Any:  # noqa: ANN401
+    """An agent takes a state over: its patches go to ``publisher`` from now on.
+
+    Returns the state as it is at that moment, plain: every change it does not hold yet
+    is reported.
+    """
     config = config_of(obj)
     if config is None:
+        return obj
+    with config.lock:
+        config.publisher = publisher
+        return _detached(obj, reporting=True)
+
+
+def let_go(obj: Any) -> None:  # noqa: ANN401
+    """The agent is done with a state: who still changes it reports nothing any more."""
+    config = config_of(obj)
+    if config is not None and not config.is_loose:
+        with config.lock:
+            _release(obj)
+            config.publisher = None
+
+
+def settle(obj: Any, task: str) -> None:  # noqa: ANN401
+    """Report exactly what the task left within a tolerance of what was reported."""
+    config = config_of(obj)
+    if config is None or not config.withheld:
         return
-    config.publisher = publisher
+    with config.updating():
+        for key, (part, mutation) in list(config.withheld.items()):
+            if mutation.correlation_id != task:
+                continue
+            del config.withheld[key]
+            if config_of(part) is not config:
+                continue
+            if key[1] not in vars(part).get("_event_reported", {}):
+                continue
+            previous, config.active = config.active, mutation
+            try:
+                _report_field(part, key[1])
+            finally:
+                config.active = previous
 
 
-def _publish_patch(config: StateConfig, patch: Patch) -> None:
-    """Publish a patch to the state's publisher, if an agent has adopted it.
+def report_again(obj: Any, name: str) -> None:  # noqa: ANN401
+    """Report a whole field of a state as it is now."""
+    if config_of(obj) is not None:
+        with _changing(obj):
+            _report_field(obj, name)
+
+
+def _report_field(part: Any, name: str) -> None:  # noqa: ANN401
+    kept = vars(part)
+    kept.get("_event_reported", {}).pop(name, None)
+    config = kept["_event_config"]
+    _publish_patch(
+        part,
+        _make_patch(
+            op="replace",
+            path=_make_path(kept["_event_path"], name),
+            value=kept[name],
+            old_value=None,
+            port=_resolve_child_port(config, kept["_event_port"], name),
+        ),
+    )
+
+
+def _publish_patch(part: Any, patch: Patch) -> None:  # noqa: ANN401
+    """Publish a change made in ``part`` to the state's publisher, if an agent has
+    adopted it.
 
     It is stamped with the task making the change, which is the mutation in
     progress (a task's write view), not something looked up. Its value is copied: the
     agent reads it later, when the state may have changed again, and those changes have
     patches of their own.
     """
-    if config.publisher is None:
+    config = config_of(part)
+    if config is None or config.publisher is None:
         return
-    patch.value = _detached(patch.value)
+    union = _inside(part)
+    if union is not None:
+        by = (
+            (vars(union)["_event_path"], vars(union)["_event_port"])
+            if _tracked(union)
+            else (union._path, union._port)
+        )
+        patch = _make_patch(
+            op="replace", path=by[0], value=union, old_value=None, port=by[1]
+        )
+    patch.value = _detached(patch.value, reporting=True)
     mutation = config.mutation
     patch.correlation_id = mutation.correlation_id
     if mutation.marks is not None:
@@ -432,15 +663,24 @@ def _make_patch(
     )
 
 
+@contextlib.contextmanager
+def _changing(part: Any) -> Iterator[StateConfig]:  # noqa: ANN401
+    """Change ``part`` as (a part of) one update of the state it is in once the lock is
+    held: it may have been taken out while this waited."""
+    while True:
+        config = cast(StateConfig, config_of(part))
+        with config.updating():
+            if config_of(part) is config:
+                yield config
+                return
+
+
 def _one_update(method: Callable[..., Any]) -> Callable[..., Any]:
     """Make everything a container's method changes one update of its state."""
 
     @functools.wraps(method)
     def as_one(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        config = self._config
-        if config is None:
-            return method(self, *args, **kwargs)
-        with config.updating():
+        with _changing(self):
             return method(self, *args, **kwargs)
 
     return as_one
@@ -457,14 +697,6 @@ _D = TypeVar("_D")
 D = TypeVar("D")
 
 
-class _EventedInstance(Protocol):
-    """A dataclass instance make_evented swizzled: where its patches go."""
-
-    _event_config: StateConfig
-    _event_path: str
-    _event_port: ReturnPortInput | None
-
-
 class EventedDict(dict[K, V], Generic[K, V]):
     """A dictionary wrapper that emits JSON Patch operations on modification.
 
@@ -473,6 +705,13 @@ class EventedDict(dict[K, V], Generic[K, V]):
     - remove: When a key is deleted
     - replace: When an existing key's value is changed (writing the same again is none)
     """
+
+    _within: Any
+    """The value of a union port this is inside of (see :func:`_inside`)."""
+
+    def __new__(cls, data: Any = (), config: Any = None, *_: Any) -> Any:  # noqa: ANN401
+        """Without a state it is a plain dict (``dataclasses.asdict`` makes one)."""
+        return dict(data) if config is None else super().__new__(cls)
 
     def __init__(
         self,
@@ -485,6 +724,11 @@ class EventedDict(dict[K, V], Generic[K, V]):
         self._config = config
         self._path = path
         self._port = port
+        self._within = None
+
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Any:  # noqa: ANN401
+        """Copied or pickled, it is a plain dict."""
+        return _detached(self).__reduce_ex__(protocol)
 
     @_one_update
     def __setitem__(self, key: K, value: V) -> None:
@@ -497,7 +741,10 @@ class EventedDict(dict[K, V], Generic[K, V]):
         child_port = _resolve_child_port(self._config, self._port, key)
 
         # Wrap new complex objects so future changes are caught
-        value = make_evented(value, self._config, full_path, port=child_port)
+        _release(old_value)
+        value = make_evented(
+            value, self._config, full_path, port=child_port, within=_inside(self)
+        )
 
         super().__setitem__(key, value)
         if not report:
@@ -506,7 +753,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
         # JSON Patch: "add" for new keys, "replace" for existing
         op = "replace" if exists else "add"
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op=op, path=full_path, value=value, old_value=old_value, port=child_port
             ),
@@ -519,8 +766,9 @@ class EventedDict(dict[K, V], Generic[K, V]):
         child_port = _resolve_child_port(self._config, self._port, key)
 
         super().__delitem__(key)
+        _release(old_value)
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op="remove",
                 path=full_path,
@@ -548,8 +796,9 @@ class EventedDict(dict[K, V], Generic[K, V]):
             old_value = self[key]
             child_port = _resolve_child_port(self._config, self._port, key)
             result = super().pop(key)
+            _release(result)
             _publish_patch(
-                self._config,
+                self,
                 _make_patch(
                     op="remove",
                     path=full_path,
@@ -571,10 +820,11 @@ class EventedDict(dict[K, V], Generic[K, V]):
         Emits a 'remove' patch for the removed item.
         """
         key, value = super().popitem()
+        _release(value)
         full_path = _make_path(self._path, key)
         child_port = _resolve_child_port(self._config, self._port, key)
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op="remove",
                 path=full_path,
@@ -660,6 +910,13 @@ class EventedList(list[T], Generic[T]):
     for 'add' operations.
     """
 
+    _within: Any
+    """The value of a union port this is inside of (see :func:`_inside`)."""
+
+    def __new__(cls, iterable: Any = (), config: Any = None, *_: Any) -> Any:  # noqa: ANN401
+        """Without a state it is a plain list (``dataclasses.asdict`` makes one)."""
+        return list(iterable) if config is None else super().__new__(cls)
+
     def __init__(
         self,
         iterable: Iterable[T],
@@ -671,6 +928,21 @@ class EventedList(list[T], Generic[T]):
         self._config = config
         self._path = path
         self._port = port
+        self._within = None
+
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Any:  # noqa: ANN401
+        """Copied or pickled, it is a plain list."""
+        return _detached(self).__reduce_ex__(protocol)
+
+    def _taken(self, item: T, index: int) -> T:
+        """``item`` as the part of the state that is at ``index``."""
+        return make_evented(
+            item,
+            self._config,
+            _make_path(self._path, index),
+            port=_resolve_child_port(self._config, self._port, index),
+            within=_inside(self),
+        )
 
     def _reindex_items(self, start_index: int) -> None:
         """Update the internal path references for items after a shift.
@@ -708,8 +980,7 @@ class EventedList(list[T], Generic[T]):
                     f"to extended slice of size {len(indices)}"
                 )
             if len(indices) == len(new_values):
-                for idx, item in zip(indices, new_values, strict=True):
-                    self[idx] = item
+                self._put(dict(zip(indices, new_values, strict=True)))
                 return
             for idx in reversed(indices):
                 del self[idx]
@@ -717,31 +988,36 @@ class EventedList(list[T], Generic[T]):
             for offset, item in enumerate(new_values):
                 self.insert(insert_at + offset, item)
         else:
-            idx = self._slot(index)
-            full_path = _make_path(self._path, idx)
-            old_value = self[idx]
-            store, report = _written(old_value, value)
-            if not store:
-                return
-            child_port = _resolve_child_port(self._config, self._port, idx)
+            self._put({self._slot(index): cast("T", value)})
 
-            # Wrap new value
-            item = make_evented(
-                cast("T", value), self._config, full_path, port=child_port
-            )
-            super().__setitem__(idx, item)
-            if not report:
-                return
-            _publish_patch(
-                self._config,
-                _make_patch(
-                    op="replace",
-                    path=full_path,
-                    value=item,
-                    old_value=old_value,
-                    port=child_port,
-                ),
-            )
+    def _put(self, new: dict[int, T]) -> None:
+        """Write each of ``new`` at its index, and report what is another value there."""
+        changes = {
+            idx: (super(EventedList, self).__getitem__(idx), item)
+            for idx, item in new.items()
+        }
+        writes = {idx: _written(old, item) for idx, (old, item) in changes.items()}
+        # All that goes first: an item that only changes its slot is not a copy of itself.
+        for idx, (old, _) in changes.items():
+            if writes[idx][0]:
+                _release(old)
+        for idx, (old, item) in changes.items():
+            store, report = writes[idx]
+            if not store:
+                continue
+            taken = self._taken(item, idx)
+            super().__setitem__(idx, taken)
+            if report:
+                _publish_patch(
+                    self,
+                    _make_patch(
+                        op="replace",
+                        path=_make_path(self._path, idx),
+                        value=taken,
+                        old_value=old,
+                        port=_resolve_child_port(self._config, self._port, idx),
+                    ),
+                )
 
     @_one_update
     def __delitem__(self, index: SupportsIndex | slice) -> None:
@@ -757,8 +1033,9 @@ class EventedList(list[T], Generic[T]):
             child_port = _resolve_child_port(self._config, self._port, idx)
 
             super().__delitem__(idx)
+            _release(old_value)
             _publish_patch(
-                self._config,
+                self,
                 _make_patch(
                     op="remove",
                     path=full_path,
@@ -781,13 +1058,12 @@ class EventedList(list[T], Generic[T]):
 
         # The actual index for the evented item's path reference
         actual_index = len(self)
-        actual_path = _make_path(self._path, actual_index)
         child_port = _resolve_child_port(self._config, self._port, actual_index)
 
-        item = make_evented(item, self._config, actual_path, port=child_port)
+        item = self._taken(item, actual_index)
         super().append(item)
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op="add", path=append_path, value=item, old_value=None, port=child_port
             ),
@@ -808,10 +1084,10 @@ class EventedList(list[T], Generic[T]):
         full_path = _make_path(self._path, idx)
         child_port = _resolve_child_port(self._config, self._port, idx)
 
-        item = make_evented(item, self._config, full_path, port=child_port)
+        item = self._taken(item, idx)
         super().insert(idx, item)
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op="add", path=full_path, value=item, old_value=None, port=child_port
             ),
@@ -845,8 +1121,9 @@ class EventedList(list[T], Generic[T]):
         child_port = _resolve_child_port(self._config, self._port, idx)
 
         result = super().pop(idx)
+        _release(result)
         _publish_patch(
-            self._config,
+            self,
             _make_patch(
                 op="remove",
                 path=full_path,
@@ -881,13 +1158,17 @@ class EventedList(list[T], Generic[T]):
     def _reorder(self, operation: Callable[[], None]) -> None:
         """Run an in-place reordering and emit 'replace' patches for moved slots."""
         old_items = list(self)
-        operation()
+        try:
+            operation()
+        finally:  # a sort that fails may have moved some already
+            self._report_moved(old_items)
 
+    def _report_moved(self, old_items: list[T]) -> None:
         for i in range(len(self)):
             if old_items[i] is not self[i] and not _same(old_items[i], self[i]):
                 full_path = _make_path(self._path, i)
                 _publish_patch(
-                    self._config,
+                    self,
                     _make_patch(
                         op="replace",
                         path=full_path,
@@ -965,128 +1246,113 @@ def make_evented(
     config: StateConfig,
     path: str = "",
     port: ReturnPortInput | None = None,
+    within: Any = None,  # noqa: ANN401
 ) -> S:
-    """
-    Recursively converts Dataclasses, Dicts, and Lists into event-emitting objects.
-    """
-    # What was read through a view (``state.a = state.b``) or is another state's is stored
-    # as a copy, at its own path: never the view, and never a part of two places.
-    if _shown(obj) or (_tracked(obj) and config_of(obj) is not config):
-        obj = _detached(obj)
+    """``obj`` as the part of a state at ``path``: its dataclasses, dicts and lists, all
+    the way down, report what is changed in them."""
+    part = _claim(obj, config)
+    _place(part, config, path, port, within)
+    # An evented dict is a dict of the same items: still what came in.
+    return cast(S, part)
 
-    # CASE A: Dictionary
-    if isinstance(obj, dict):
-        # Recursively wrap items inside the dict first
-        wrapped_data = {}
-        for k, v in obj.items():
-            child_path = _make_path(path, k)
-            wrapped_data[k] = make_evented(
-                v,
-                config,
-                child_path,
-                port=_resolve_child_port(config, port, k),
+
+_evented_classes: dict[type, type] = {}
+
+
+def _evented_class(original: type) -> type:
+    """The subclass that makes an instance of ``original`` report its changes: one per
+    class, however many instances come and go."""
+    cached = _evented_classes.get(original)
+    if cached is not None:
+        return cached
+
+    names = frozenset(field.name for field in dataclasses.fields(original))
+    tolerances = tolerances_of(original)
+
+    def __new__(cls: type, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401, N807
+        # A new instance is in no state (``dataclasses.replace(stage.at, x=1)``).
+        return original(*args, **kwargs)
+
+    def __reduce_ex__(self: Any, protocol: SupportsIndex) -> Any:  # noqa: ANN401, N807
+        return _detached(self).__reduce_ex__(protocol)
+
+    def __eq__(self: Any, other: object) -> bool:  # noqa: ANN401, N807
+        # As the app's class says it: a dataclass is only equal to one of its own class.
+        return _is_itself(self, other) or bool(_detached(self) == _detached(other))
+
+    def __delattr__(self: Any, name: str) -> None:  # noqa: ANN401, N807
+        if name in names:
+            raise AttributeError(
+                f"'{name}' is a field of a state: it always has a value"
             )
+        super(evented_cls, self).__delattr__(name)
 
-        # An evented dict is a dict of the same items: still what came in.
-        return cast(S, EventedDict(wrapped_data, config, path, port))
+    def __setattr__(self: Any, name: str, value: object) -> None:  # noqa: ANN401, N807
+        if name not in names:
+            # Not a part of the state. A property's setter reports what it writes.
+            super(evented_cls, self).__setattr__(name, value)
+            return
+        with _changing(self) as config:
+            kept = vars(self)
+            path = _make_path(kept["_event_path"], name)
+            port = _resolve_child_port(config, kept["_event_port"], name)
 
-    # CASE B: List
-    if isinstance(obj, list):
-        wrapped_items = [
-            make_evented(
-                item,
-                config,
-                path=_make_path(path, i),
-                port=_resolve_child_port(config, port, i),
-            )
-            for i, item in enumerate(obj)
-        ]
-        # An evented list is a list of the same items: still what came in.
-        return cast(S, EventedList(wrapped_items, config, path, port))
+            def taken(item: object) -> object:
+                return make_evented(item, config, path, port, within=_inside(self))
 
-    # CASE C: Dataclass
-    if dataclasses.is_dataclass(obj):
-        # We modify the object IN-PLACE by changing its class to a dynamic subclass
-
-        # 1. Recursively wrap children fields
-        for field in dataclasses.fields(obj):
-            val = getattr(obj, field.name)
-            child_path = _make_path(path, field.name)
-
-            wrapped_val = make_evented(
-                val,
-                config,
-                path=child_path,
-                port=_resolve_child_port(config, port, field.name),
-            )
-            # Use object.__setattr__ to bypass any existing hooks
-            object.__setattr__(obj, field.name, wrapped_val)
-
-        # 2. Check if already patched (optimization)
-        if hasattr(obj, "_is_evented_wrapper"):
-            # It was somewhere in this state before: from now on it is here.
-            object.__setattr__(obj, "_event_path", path)
-            object.__setattr__(obj, "_event_port", port)
-            return obj
-
-        # 3. Create the interceptor hook
-        names = frozenset(
-            field.name
-            for field in dataclasses.fields(obj)
-            if not field.name.startswith("_")
-        )
-
-        def setattr_hook(self: _EventedInstance, name: str, value: object) -> None:
-            if name not in names:
-                # Not a part of the state. A property's setter reports what it writes.
-                super(EventedClass, self).__setattr__(name, value)  # pyright: ignore[reportArgumentType] -- self is an instance of the class type() makes below
+            old_value = kept.get(name)
+            store, report = _written(old_value, value)
+            if not store:
                 return
+            _release(old_value)
+            value = taken(value)
+            try:
+                super(evented_cls, self).__setattr__(name, value)
+            except BaseException:  # frozen, or the class refuses it: the old one stays
+                _release(value)
+                object.__setattr__(self, name, taken(old_value))
+                raise
+            if not report or _withheld(self, name, old_value, value):
+                return
+            _publish_patch(
+                self,
+                _make_patch(
+                    op="replace",
+                    path=path,
+                    value=value,
+                    old_value=old_value,
+                    port=port,
+                ),
+            )
 
-            config = self._event_config
-            with config.updating():
-                old_value = vars(self).get(name)
-                store, report = _written(old_value, value)
-                if not store:
-                    return
-                current_path = _make_path(self._event_path, name)
-                current_port = _resolve_child_port(config, self._event_port, name)
+    def _withheld(part: Any, name: str, old: object, new: object) -> bool:  # noqa: ANN401
+        """Whether the change is too small to report (yet)."""
+        tolerance = tolerances.get(name)
+        if tolerance is None:
+            return False
+        config = vars(part)["_event_config"]
+        reported = vars(part).setdefault("_event_reported", {})
+        last = reported.pop(name, old)
+        key = (id(vars(part)), name)
+        config.withheld.pop(key, None)
+        if not tolerance.covers(last, new):
+            return False
+        reported[name] = last
+        if config.mutation.correlation_id is not None:
+            config.withheld[key] = (part, config.mutation)
+        return True
 
-                # Wrap the new value immediately!
-                value = make_evented(
-                    value, config, path=current_path, port=current_port
-                )
-                super(EventedClass, self).__setattr__(name, value)  # pyright: ignore[reportArgumentType] -- self is an instance of the class type() makes below
-                if report:
-                    _publish_patch(
-                        config,
-                        _make_patch(
-                            op="replace",
-                            path=current_path,
-                            value=value,
-                            old_value=old_value,
-                            port=current_port,
-                        ),
-                    )
-
-        # 4. Create dynamic subclass
-        original_cls = obj.__class__
-        EventedClass = type(
-            f"Evented{original_cls.__name__}",
-            (original_cls,),
-            {
-                "__setattr__": setattr_hook,
-                "_is_evented_wrapper": True,
-                "__rekuest__config__": config,
-            },
-        )
-
-        # 5. Swizzle
-        obj.__class__ = EventedClass
-        object.__setattr__(obj, "_event_config", config)
-        object.__setattr__(obj, "_event_path", path)
-        object.__setattr__(obj, "_event_port", port)
-
-        return obj
-
-    # CASE D: Primitive
-    return obj
+    evented_cls = type(
+        f"Evented{original.__name__}",
+        (original,),
+        {
+            "__new__": __new__,
+            "__reduce_ex__": __reduce_ex__,
+            "__eq__": __eq__,
+            "__hash__": original.__hash__,
+            "__setattr__": __setattr__,
+            "__delattr__": __delattr__,
+            "_is_evented_wrapper": True,
+        },
+    )
+    return _evented_classes.setdefault(original, evented_cls)

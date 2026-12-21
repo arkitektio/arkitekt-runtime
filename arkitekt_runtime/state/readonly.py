@@ -20,7 +20,7 @@ import dataclasses
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, TypeVar
 
-from arkitekt_runtime.state.observable import ContainerView
+from arkitekt_runtime.state.observable import ContainerView, _declared_class, _tracked
 
 __all__ = ["ReadOnlyStateError", "read_only_view"]
 
@@ -57,6 +57,12 @@ class _ReadOnlyContainer(ContainerView):
     def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
         """Read one item, wrapping nested containers too."""
         return _wrap(self._target[key], self._state_name)
+
+    def copy(self) -> Any:  # noqa: ANN401
+        """A plain list or dict of the same items, each still read-only."""
+        if isinstance(self, _ReadOnlySequence):
+            return list(self)
+        return {key: self[key] for key in self._target}
 
     def __len__(self) -> int:
         """Size of the underlying container."""
@@ -129,13 +135,16 @@ class _ReadOnlyMapping(_ReadOnlyContainer, Mapping[Any, Any]):
 
 
 def _wrap(value: Any, state_name: str) -> Any:  # noqa: ANN401
-    """Wrap containers so nested mutation is refused too; pass anything else through."""
+    """Wrap a state's containers and dataclasses, so that changing what is inside them is
+    refused too; pass anything else through."""
     if isinstance(value, (str, bytes)):
         return value
     if isinstance(value, dict):
         return _ReadOnlyMapping(value, state_name)
     if isinstance(value, list):
         return _ReadOnlySequence(value, state_name)
+    if _tracked(value):
+        return read_only_view(value, state_name)
     return value
 
 
@@ -164,7 +173,7 @@ def _read_only_class(cls: type, state_name: str) -> type:
 
     def __eq__(self: object, other: object) -> bool:  # noqa: N807
         # The dataclass __eq__ requires an exact class match, which a view never is.
-        if not isinstance(other, cls):
+        if _declared_class(other) is not _declared_class(self):
             return NotImplemented
         return all(
             object.__getattribute__(self, f.name) == getattr(other, f.name)

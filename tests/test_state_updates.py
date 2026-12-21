@@ -2,6 +2,7 @@
 enough, and in the right place, for whoever applies it to have the state.
 """
 
+import copy
 import dataclasses
 from collections.abc import Callable
 from typing import Any
@@ -189,3 +190,64 @@ def test_whoever_applies_the_updates_has_the_state(
             operation["value"] = plain(patch.value)
         followed = jsonpatch.apply_patch(followed, [operation])
     assert followed == plain(state)
+
+
+def test_what_left_the_state_reports_nothing_until_it_is_back() -> None:
+    """The app may keep an item it took out, or a list it replaced."""
+    state, recorder = adopted(a_stage())
+    taken, numbers = state.points.pop(0), state.numbers
+    state.numbers = [5.0]
+    recorder.patches.clear()
+
+    taken.x = 99.0
+    taken.tags.append("gone")
+    numbers.append(7.0)
+    assert recorder.patches == []
+    assert (state.points[0].x, state.numbers) == (2.0, [5.0])
+
+    state.points.append(taken)
+    taken.tags.append("back")
+    assert state.points[-1] is taken
+    assert [p.path for p in recorder.patches] == ["/points/-", "/points/2/tags/-"]
+
+
+def test_filtering_a_list_keeps_the_instances_the_app_holds() -> None:
+    state, recorder = adopted(a_stage())
+    last = state.points[2]
+    state.points = [point for point in state.points if point.x > 1.0]
+    recorder.patches.clear()
+    last.x = 8.0
+    assert state.points[1] is last
+    assert [p.path for p in recorder.patches] == ["/points/1/x"]
+
+
+def test_one_instance_stored_twice_is_two_parts() -> None:
+    state, recorder = adopted(a_stage())
+    state.at = state.points[1]
+    recorder.patches.clear()
+    state.points[1].x = 9.0
+    assert [p.path for p in recorder.patches] == ["/points/1/x"]
+    assert state.at.x == 2.0
+
+
+def test_parts_of_a_state_work_like_the_dataclasses_they_are() -> None:
+    state, recorder = adopted(a_stage())
+    view = write_view(state, Mutation(correlation_id="t"))
+
+    view.at = dataclasses.replace(view.at, x=3.0)
+    view.points.remove(view.points[1])
+    view.points[0:1][0].x = 4.0
+    assert [(p.path, p.correlation_id) for p in recorder.patches] == [
+        ("/at", "t"),
+        ("/points/1", "t"),
+        ("/points/0/x", "t"),
+    ]
+
+    copied = copy.deepcopy(view.at)
+    assert type(copied) is Point and copied == view.at == Point(3.0, ["a"])
+    assert dataclasses.asdict(state)["points"] == [
+        {"x": 4.0, "tags": []},
+        {"x": 3.0, "tags": []},
+    ]
+    with pytest.raises(AttributeError):
+        del view.at
