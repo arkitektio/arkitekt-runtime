@@ -218,6 +218,146 @@ def unwrapped(value: Any) -> Any:  # noqa: ANN401
     return value
 
 
+def _tracked(obj: object) -> bool:
+    """Whether ``obj`` is a dataclass instance of a state (or a view of one)."""
+    return getattr(type(obj), "_is_evented_wrapper", False) is True
+
+
+def _shown(obj: object) -> bool:
+    """Whether ``obj`` is a view: what shows a part of a state, not the part itself."""
+    if isinstance(obj, ContainerView):
+        return True
+    return _tracked(obj) and "_is_evented_wrapper" not in vars(type(obj))
+
+
+def _declared_class(obj: object) -> type:
+    """The class the app wrote, below what makes an instance evented or a view."""
+    for cls in type(obj).__mro__:
+        if "_is_evented_wrapper" in vars(cls):
+            return cls.__bases__[0]
+    return type(obj)
+
+
+#: What an evented instance or a view keeps in the instance dict for itself.
+_BOOKKEEPING = frozenset(
+    {"_event_config", "_event_path", "_event_port", "__rekuest_mutations__"}
+)
+
+
+def _detached(value: Any) -> Any:  # noqa: ANN401
+    """``value`` as it is now, plain: a later change of the state does not reach it."""
+    value = unwrapped(value)
+    if isinstance(value, dict):
+        return {key: _detached(item) for key, item in dict.items(value)}
+    if isinstance(value, list):
+        return [_detached(item) for item in list.__iter__(value)]
+    if _tracked(value):
+        copy = object.__new__(_declared_class(value))
+        for name, item in list(vars(value).items()):
+            if name not in _BOOKKEEPING:
+                object.__setattr__(copy, name, _detached(item))
+        return copy
+    return value
+
+
+def _same(old: Any, new: Any) -> bool:  # noqa: ANN401
+    """Whether ``new``, written where ``old`` is, changes nothing. In doubt it does.
+
+    Stricter than ``==`` (``True`` is not ``1``), and NaN is NaN. A value that cannot be
+    hashed (an array, a mutable model) may have been changed in place since it was
+    reported, so it never counts as the same. The state's own lists, dicts and dataclasses
+    may be compared: they report each change.
+    """
+    new = unwrapped(new)
+    if isinstance(old, EventedDict):
+        return (
+            isinstance(new, dict)
+            and len(old) == len(new)
+            and all(
+                key in new and _same(item, dict.__getitem__(new, key))
+                for key, item in dict.items(old)
+            )
+        )
+    if isinstance(old, EventedList):
+        return (
+            isinstance(new, list)
+            and len(old) == len(new)
+            and all(
+                _same(a, b)
+                for a, b in zip(list.__iter__(old), list.__iter__(new), strict=True)
+            )
+        )
+    if _tracked(old):
+        return _declared_class(old) is _declared_class(new) and all(
+            _same(
+                object.__getattribute__(old, field.name),
+                object.__getattribute__(new, field.name),
+            )
+            for field in dataclasses.fields(old)
+        )
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, tuple):
+        return len(old) == len(new) and all(
+            _same(a, b) for a, b in zip(old, new, strict=True)
+        )
+    try:
+        hash(old)
+        return bool(old == new) or bool(old != old and new != new)
+    except Exception:  # noqa: BLE001 - a comparison that fails settles nothing
+        return False
+
+
+def _is_itself(old: Any, new: Any) -> bool:  # noqa: ANN401
+    """Whether ``new`` is the very part of the state that is there (``state.a += [1]``)."""
+    new = unwrapped(new)
+    if isinstance(old, (EventedDict, EventedList)):
+        return new is old
+    return _tracked(old) and _tracked(new) and vars(new) is vars(old)
+
+
+def _taken_in(value: Any) -> bool:  # noqa: ANN401
+    """Whether storing ``value`` makes an instance of the app's a part of the state.
+
+    A dict or a list is copied in, a dataclass instance is not: the app goes on changing
+    the state through it, so it is stored also when it equals what was there.
+    """
+    value = unwrapped(value)
+    if isinstance(value, dict):
+        return any(_taken_in(item) for item in dict.values(value))
+    if isinstance(value, list):
+        return any(_taken_in(item) for item in list.__iter__(value))
+    return dataclasses.is_dataclass(value)
+
+
+def _written(old: Any, new: Any) -> tuple[bool, bool]:  # noqa: ANN401
+    """What writing ``new`` where ``old`` is takes: whether to store it, and to report it."""
+    if _is_itself(old, new):
+        return False, False
+    if _same(old, new):
+        return _taken_in(new), False
+    return True, True
+
+
+def _move(value: Any, path: str) -> None:  # noqa: ANN401
+    """A part of a state is at ``path`` now, and what is inside it below that."""
+    if isinstance(value, EventedDict):
+        value._path = path
+        for key, item in dict.items(value):
+            _move(item, _make_path(path, key))
+    elif isinstance(value, EventedList):
+        value._path = path
+        for index, item in enumerate(list.__iter__(value)):
+            _move(item, _make_path(path, index))
+    elif _tracked(value):
+        object.__setattr__(value, "_event_path", path)
+        for field in dataclasses.fields(value):
+            _move(
+                object.__getattribute__(value, field.name),
+                _make_path(path, field.name),
+            )
+
+
 def evented(obj: Any, declaration: StateDeclaration) -> Any:  # noqa: ANN401
     """Make ``obj`` an evented instance of the declared state, with a config of its own.
 
@@ -241,8 +381,13 @@ def _publish_patch(config: StateConfig, patch: Patch) -> None:
     """Publish a patch to the state's publisher, if an agent has adopted it.
 
     It is stamped with the task making the change, which is the mutation in
-    progress (a task's write view), not something looked up.
+    progress (a task's write view), not something looked up. Its value is copied: the
+    agent reads it later, when the state may have changed again, and those changes have
+    patches of their own.
     """
+    if config.publisher is None:
+        return
+    patch.value = _detached(patch.value)
     mutation = config.mutation
     patch.correlation_id = mutation.correlation_id
     if mutation.marks is not None:
@@ -326,7 +471,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
     Supports all standard dict mutation methods with proper JSON Patch semantics:
     - add: When a new key is added
     - remove: When a key is deleted
-    - replace: When an existing key's value is changed
+    - replace: When an existing key's value is changed (writing the same again is none)
     """
 
     def __init__(
@@ -341,16 +486,22 @@ class EventedDict(dict[K, V], Generic[K, V]):
         self._path = path
         self._port = port
 
+    @_one_update
     def __setitem__(self, key: K, value: V) -> None:
         full_path = _make_path(self._path, key)
         exists = key in self
         old_value = self.get(key) if exists else None
+        store, report = _written(old_value, value) if exists else (True, True)
+        if not store:
+            return
         child_port = _resolve_child_port(self._config, self._port, key)
 
         # Wrap new complex objects so future changes are caught
         value = make_evented(value, self._config, full_path, port=child_port)
 
         super().__setitem__(key, value)
+        if not report:
+            return
 
         # JSON Patch: "add" for new keys, "replace" for existing
         op = "replace" if exists else "add"
@@ -361,6 +512,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
             ),
         )
 
+    @_one_update
     def __delitem__(self, key: K) -> None:
         full_path = _make_path(self._path, key)
         old_value = self[key]
@@ -385,6 +537,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
     @overload
     def pop(self, key: K, default: D, /) -> V | D: ...
 
+    @_one_update
     def pop(self, key: K, /, *default: D) -> V | D:
         """Remove specified key and return the corresponding value.
 
@@ -411,6 +564,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
         else:
             raise KeyError(key)
 
+    @_one_update
     def popitem(self) -> tuple[K, V]:
         """Remove and return a (key, value) pair as a 2-tuple.
 
@@ -449,6 +603,7 @@ class EventedDict(dict[K, V], Generic[K, V]):
     @overload
     def setdefault(self, key: K, default: V) -> V: ...
 
+    @_one_update
     def setdefault(self, key: K, default: object = None) -> object:
         """Insert key with a value of default if key is not in the dictionary.
 
@@ -480,6 +635,11 @@ class EventedDict(dict[K, V], Generic[K, V]):
             # Keyword arguments are str by construction, which only satisfies K when K is str --
             # the same unsoundness typeshed confines to its `dict[str, V]` overload.
             self[cast("K", name)] = value
+
+    def __ior__(self, other: Any) -> "EventedDict[K, V]":  # type: ignore[override]  # noqa: ANN401
+        """Implement |= operator (dict's own changes the dict without a word)."""
+        self.update(other)
+        return self
 
 
 # --- JSON Patch Compliant EventedList (RFC 6902) ---
@@ -518,12 +678,14 @@ class EventedList(list[T], Generic[T]):
         This is necessary after insert/remove operations that shift indices.
         """
         for i in range(start_index, len(self)):
-            item = super().__getitem__(i)
-            if hasattr(item, "_event_path"):
-                new_path = _make_path(self._path, i)
-                object.__setattr__(item, "_event_path", new_path)
-            elif isinstance(item, (EventedDict, EventedList)):
-                item._path = _make_path(self._path, i)
+            _move(super().__getitem__(i), _make_path(self._path, i))
+
+    def _slot(self, index: SupportsIndex) -> int:
+        """The index a path can name: counted from the start, and there."""
+        idx = index.__index__()
+        if not -len(self) <= idx < len(self):
+            raise IndexError("list index out of range")
+        return idx % len(self)
 
     @overload
     def __setitem__(self, index: SupportsIndex, value: T) -> None: ...
@@ -534,17 +696,18 @@ class EventedList(list[T], Generic[T]):
     def __setitem__(self, index: SupportsIndex | slice, value: T | Iterable[T]) -> None:
         if isinstance(index, slice):
             # Expand slice assignment into the single-index primitives so the
-            # emitted patches are valid RFC-6902 operations: remove the old
-            # slice (highest index first) then insert the new values in order.
+            # emitted patches are valid RFC-6902 operations. As many values as
+            # there were go slot by slot, and only what changed is reported;
+            # otherwise remove the old slice (highest index first), then insert
+            # the new values in order.
             indices = list(range(*index.indices(len(self))))
             new_values = list(cast("Iterable[T]", value))
-            if index.step not in (None, 1):
-                # Extended slices cannot change length: replace slot by slot.
-                if len(indices) != len(new_values):
-                    raise ValueError(
-                        f"attempt to assign sequence of size {len(new_values)} "
-                        f"to extended slice of size {len(indices)}"
-                    )
+            if index.step not in (None, 1) and len(indices) != len(new_values):
+                raise ValueError(
+                    f"attempt to assign sequence of size {len(new_values)} "
+                    f"to extended slice of size {len(indices)}"
+                )
+            if len(indices) == len(new_values):
                 for idx, item in zip(indices, new_values, strict=True):
                     self[idx] = item
                 return
@@ -554,9 +717,12 @@ class EventedList(list[T], Generic[T]):
             for offset, item in enumerate(new_values):
                 self.insert(insert_at + offset, item)
         else:
-            idx = index.__index__()
+            idx = self._slot(index)
             full_path = _make_path(self._path, idx)
             old_value = self[idx]
+            store, report = _written(old_value, value)
+            if not store:
+                return
             child_port = _resolve_child_port(self._config, self._port, idx)
 
             # Wrap new value
@@ -564,12 +730,14 @@ class EventedList(list[T], Generic[T]):
                 cast("T", value), self._config, full_path, port=child_port
             )
             super().__setitem__(idx, item)
+            if not report:
+                return
             _publish_patch(
                 self._config,
                 _make_patch(
                     op="replace",
                     path=full_path,
-                    value=value,
+                    value=item,
                     old_value=old_value,
                     port=child_port,
                 ),
@@ -583,7 +751,7 @@ class EventedList(list[T], Generic[T]):
             for idx in indices:
                 del self[idx]
         else:
-            idx = index.__index__()
+            idx = self._slot(index)
             full_path = _make_path(self._path, idx)
             old_value = self[idx]
             child_port = _resolve_child_port(self._config, self._port, idx)
@@ -602,6 +770,7 @@ class EventedList(list[T], Generic[T]):
             # Reindex items after the deleted position
             self._reindex_items(idx)
 
+    @_one_update
     def append(self, item: T) -> None:
         """Append item to end of list.
 
@@ -624,6 +793,7 @@ class EventedList(list[T], Generic[T]):
             ),
         )
 
+    @_one_update
     def insert(self, index: SupportsIndex, item: T) -> None:
         """Insert item before index.
 
@@ -655,9 +825,10 @@ class EventedList(list[T], Generic[T]):
 
         Emits an 'add' patch for each item.
         """
-        for item in items:
+        for item in list(items):  # first: it may be this list
             self.append(item)
 
+    @_one_update
     def pop(self, index: SupportsIndex = -1) -> T:  # type: ignore[override]
         """Remove and return item at index (default last).
 
@@ -688,6 +859,7 @@ class EventedList(list[T], Generic[T]):
         self._reindex_items(idx)
         return result
 
+    @_one_update
     def remove(self, item: T) -> None:
         """Remove first occurrence of item.
 
@@ -712,7 +884,7 @@ class EventedList(list[T], Generic[T]):
         operation()
 
         for i in range(len(self)):
-            if old_items[i] != self[i]:
+            if old_items[i] is not self[i] and not _same(old_items[i], self[i]):
                 full_path = _make_path(self._path, i)
                 _publish_patch(
                     self._config,
@@ -779,9 +951,9 @@ class EventedList(list[T], Generic[T]):
         if count <= 0:
             self.clear()
         else:
-            original = list(self)
+            original = _detached(self)
             for _ in range(count - 1):
-                self.extend(original)
+                self.extend(_detached(original))  # each round has its own instances
         return self
 
 
@@ -797,9 +969,10 @@ def make_evented(
     """
     Recursively converts Dataclasses, Dicts, and Lists into event-emitting objects.
     """
-    # A container read through a view (``state.a = state.b``) is stored as a copy of
-    # the container it shows, at its own path: never the view, and never an alias.
-    obj = unwrapped(obj)
+    # What was read through a view (``state.a = state.b``) or is another state's is stored
+    # as a copy, at its own path: never the view, and never a part of two places.
+    if _shown(obj) or (_tracked(obj) and config_of(obj) is not config):
+        obj = _detached(obj)
 
     # CASE A: Dictionary
     if isinstance(obj, dict):
@@ -851,45 +1024,49 @@ def make_evented(
 
         # 2. Check if already patched (optimization)
         if hasattr(obj, "_is_evented_wrapper"):
+            # It was somewhere in this state before: from now on it is here.
+            object.__setattr__(obj, "_event_path", path)
+            object.__setattr__(obj, "_event_port", port)
             return obj
 
         # 3. Create the interceptor hook
+        names = frozenset(
+            field.name
+            for field in dataclasses.fields(obj)
+            if not field.name.startswith("_")
+        )
+
         def setattr_hook(self: _EventedInstance, name: str, value: object) -> None:
-            if name.startswith("_"):
+            if name not in names:
+                # Not a part of the state. A property's setter reports what it writes.
                 super(EventedClass, self).__setattr__(name, value)  # pyright: ignore[reportArgumentType] -- self is an instance of the class type() makes below
                 return
 
-            old_value = getattr(self, name, None)
-
-            if old_value != value:
-                # Calculate path using JSON Pointer format
-                base = self._event_path
-                current_path = _make_path(base, name)
-                current_port = _resolve_child_port(
-                    self._event_config, self._event_port, name
-                )
+            config = self._event_config
+            with config.updating():
+                old_value = vars(self).get(name)
+                store, report = _written(old_value, value)
+                if not store:
+                    return
+                current_path = _make_path(self._event_path, name)
+                current_port = _resolve_child_port(config, self._event_port, name)
 
                 # Wrap the new value immediately!
                 value = make_evented(
-                    value,
-                    self._event_config,
-                    path=current_path,
-                    port=current_port,
+                    value, config, path=current_path, port=current_port
                 )
-
                 super(EventedClass, self).__setattr__(name, value)  # pyright: ignore[reportArgumentType] -- self is an instance of the class type() makes below
-
-                # Publish the patch
-                _publish_patch(
-                    self._event_config,
-                    _make_patch(
-                        op="replace",
-                        path=current_path,
-                        value=value,
-                        old_value=old_value,
-                        port=current_port,
-                    ),
-                )
+                if report:
+                    _publish_patch(
+                        config,
+                        _make_patch(
+                            op="replace",
+                            path=current_path,
+                            value=value,
+                            old_value=old_value,
+                            port=current_port,
+                        ),
+                    )
 
         # 4. Create dynamic subclass
         original_cls = obj.__class__

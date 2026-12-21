@@ -109,6 +109,11 @@ class _WriteDict(_WriteContainer, MutableMapping[Any, Any]):
     def __iter__(self) -> Iterator[Any]:
         return iter(self._target)
 
+    def __ior__(self, other: Any) -> "_WriteDict":  # noqa: ANN401
+        with self._config.mutating(self._mutation):
+            self._target.update(other)
+        return self
+
 
 def _as_one_mutation(name: str) -> Any:  # noqa: ANN401
     """The container's own ``name``, run as one mutation of the task's.
