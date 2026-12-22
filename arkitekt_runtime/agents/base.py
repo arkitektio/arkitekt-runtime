@@ -1114,9 +1114,9 @@ class BaseAgent(KoiledModel):
             return self.shelve[key]
         except KeyError:
             raise AgentException(
-                f"The object {key} is gone: nothing had it any more (the workflow that made "
-                "it ended or collected it, or the state moved on), or this agent was "
-                "restarted. Put an object in a state to keep it."
+                f"The object {key} is gone: the workflow it was made in ended or "
+                "collected it, or this agent was restarted. Make it and use it in one "
+                "workflow, or keep it in the app's context."
             ) from None
 
     async def process(self, message: messages.ToAgentMessage) -> None:
@@ -2375,7 +2375,7 @@ class BaseAgent(KoiledModel):
 
         The rest of starting -- hooks, states, background work -- is :meth:`aactivate`,
         which runs once the backend has acknowledged the agent, because it may need the
-        socket (a startup state holding a memory structure is shelved over it).
+        socket (what a startup hook shelves goes over it).
 
         Raises:
             AppContextError: If ``app_context`` is not what the registry declared

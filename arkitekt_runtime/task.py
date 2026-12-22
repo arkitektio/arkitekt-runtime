@@ -366,9 +366,8 @@ class Task:
     async def acollect(self, *values: object) -> None:
         """Let go of memory structures this workflow's calls returned, before it ends.
 
-        Each is dropped by the agent that keeps it once no state contains it and no task
-        has it as an argument. Nothing is waited for. A resumed workflow says it again,
-        which changes nothing.
+        The agent that keeps them drops them: a call that still needs one fails. Nothing is
+        waited for. A resumed workflow says it again, which changes nothing.
         """
         drawers = [_drawer_of(value) for value in values]
         postman, _, assignment = self._caller(calling=False)
