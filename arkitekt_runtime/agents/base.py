@@ -75,11 +75,13 @@ from arkitekt_runtime.agents.dataclasses import (
     QueuedUpdate,
     RevisedState,
 )
+from arkitekt_runtime.agents.drawers import Drawer, check_limit, size_of
 from arkitekt_runtime.agents.hardware import detect_hardware
 from arkitekt_runtime.agents.hooks.materialize import materialize_hook
 from arkitekt_runtime.agents.journal import (
     Journal,
     JournalEntry,
+    TaskClosedError,
     TaskGate,
     is_probe_task,
     task_of,
@@ -409,6 +411,8 @@ class BaseAgent(KoiledModel):
     _journal: Journal = PrivateAttr(default_factory=Journal)
     _task_gates: dict[str, TaskGate] = PrivateAttr(default_factory=dict)
     """Per task: once its end is reported, its reports and state changes are refused."""
+    _drawers: dict[str, Drawer] = PrivateAttr(default_factory=dict)
+    """What is known of each shelved value, by its resource id."""
     _dispatch_tasks: set["asyncio.Task[None]"] = PrivateAttr(default_factory=set)
     """Reports dispatched from synchronous code that could not be queued."""
     stamps_frames: ClassVar[bool] = True
@@ -955,7 +959,21 @@ class BaseAgent(KoiledModel):
         # An unknown drawer (already dropped, or shelved before a teardown) is dropped
         # all the same: the backend may still list it.
         self.shelve.pop(key, None)
+        self._drawers.pop(key, None)
         await self._adispatch(messages.Unshelve(drawer=key))
+
+    def drop_drawer(self, key: str) -> None:
+        """Forget a value no server was told of (an in-process call's)."""
+        self.shelve.pop(key, None)
+        self._drawers.pop(key, None)
+
+    def _drop_probe_values(self, task: str) -> None:
+        """A probe is over: drop what it shelved. No server knows whose it was."""
+        if not is_probe_task(task):
+            return
+        for key in [k for k, d in list(self._drawers.items()) if d.run == task]:
+            self.drop_drawer(key)
+            self._dispatch_nowait(messages.Unshelve(drawer=key))
 
     async def _acreate_session(self) -> str:
         """Mint the identifier for this run, however the backend does that."""
@@ -1025,14 +1043,37 @@ class BaseAgent(KoiledModel):
     ) -> messages.Shelve:
         """Mint a resource id, keep ``value`` under it, and build its ``SHELVE``.
 
-        A task that has already ended records nothing more: its value is shelved by no
-        task."""
+        Raises:
+            TaskClosedError: If ``task`` has ended: nothing would ever drop the value.
+            MemoryLimitError: If the app would hold more than its ``memory_limit``.
+        """
         gate = self._task_gates.get(task) if task is not None else None
-        if (gate is not None and gate.closed) or is_probe_task(task):
-            # A probe is ephemeral too: the server takes no SHELVE naming one.
+        if gate is not None and gate.closed:
+            raise TaskClosedError(f"Task {task} has ended: it keeps nothing any more.")
+        registry = self.app_registry
+        structure = registry.structure_registry.identifier_memory_structure_map.get(
+            str(identifier)
+        )
+        assignment = self.managed_assignments.get(task) if task is not None else None
+        drawer = Drawer(
+            identifier=str(identifier),
+            value=id(value),
+            size=size_of(structure, value),
+            run=(assignment.root if assignment is not None else None) or task,
+        )
+        if registry.memory_limit is not None:
+            check_limit(
+                registry.memory_limit,
+                drawer,
+                list(self._drawers.values()),
+                detect_hardware().model_dump(),
+            )
+        if is_probe_task(task):
+            # The server takes no SHELVE naming a probe: the agent drops the value itself.
             task = None
         resource_id = uuid.uuid4().hex
         self.shelve[resource_id] = value
+        self._drawers[resource_id] = drawer
         return messages.Shelve(
             identifier=str(identifier),
             resource_id=resource_id,
@@ -1528,6 +1569,7 @@ class BaseAgent(KoiledModel):
             await self._atear_down()
         finally:
             self.shelve.clear()
+            self._drawers.clear()
 
     async def _atear_down(self) -> None:
         logger.info("Tearing down the agent")
@@ -1647,6 +1689,7 @@ class BaseAgent(KoiledModel):
         self.running_assignments.pop(task, None)
         self.managed_assignments.pop(task, None)
         self._task_reports.pop(task, None)
+        self._drop_probe_values(task)
         self._task_ended(task)
 
     async def _acancel_actors(self) -> None:
@@ -1967,6 +2010,7 @@ class BaseAgent(KoiledModel):
             self.running_assignments.pop(message.task, None)
             self.managed_assignments.pop(message.task, None)
             self._task_reports.pop(message.task, None)
+            self._drop_probe_values(message.task)
             self._task_ended(message.task)
             self._finished_tasks[message.task] = None
             while len(self._finished_tasks) > _FINISHED_TASKS_REMEMBERED:

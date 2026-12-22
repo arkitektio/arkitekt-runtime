@@ -16,15 +16,18 @@ from typing import Annotated, Any
 import janus
 import pytest
 from arkitekt_spec.declare.app import AppRegistry
+from arkitekt_spec.declare.blok.parser import parse_memory_limit
 from arkitekt_spec.declare.task import Task
 from pydantic import Field, TypeAdapter
 
 from arkitekt_runtime import messages
 from arkitekt_runtime.agents.base import BaseAgent
+from arkitekt_runtime.agents.drawers import MemoryLimitError
 from arkitekt_runtime.agents.journal import Journal, TaskGate
 from arkitekt_runtime.local import MemoryAgentTransport
+from arkitekt_runtime.state.gate import TaskClosedError
 
-from .agent_helpers import run_assignment
+from .agent_helpers import run_assignment, sent_until
 
 WIRE = json.loads((Path(__file__).parent / "fixtures" / "agent_wire.json").read_text())
 
@@ -446,16 +449,50 @@ async def test_a_value_shelved_from_a_worker_thread_is_queued_in_order() -> None
         queue.close()
 
 
-async def test_a_value_shelved_after_its_tasks_end_is_shelved_by_no_task() -> None:
-    agent, transport = _agent()
+async def test_an_ended_task_keeps_nothing_more() -> None:
+    agent, _ = _agent()
     await agent._adispatch(messages.SessionInit(session_id="s", states={}))
     agent.journal.begin_task("42")
     agent._task_gates["42"] = TaskGate()
     await agent._adispatch(messages.Completed(task="42"))
-    agent.put_on_shelve("@mikro/image", "late", task="42")
-    await asyncio.gather(*agent._dispatch_tasks)
-    (shelve,) = transport.of_type(messages.Shelve)
-    assert (shelve.task, shelve.task_step) == (None, None)
+    with pytest.raises(TaskClosedError):
+        agent.put_on_shelve("@mikro/image", "late", task="42")
+    assert not agent.shelve
+
+
+class Frame:
+    """A megabyte of image."""
+
+    nbytes = 1024 * 1024
+
+
+async def test_what_a_probe_made_is_dropped_when_it_ends() -> None:
+    def snap() -> Frame:
+        """Snap a frame"""
+        return Frame()
+
+    registry = AppRegistry()
+    registry.register_memory_structure(Frame)
+    registry.register(snap)
+    agent, transport = _agent(registry)
+    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
+    await run_assignment(agent, _assign("snap", task="p-1", probe=True))
+    await sent_until(transport, lambda: bool(transport.of_type(messages.Unshelve)))
+    assert not agent.shelve
+
+
+async def test_a_full_shelve_says_which_workflow_filled_it() -> None:
+    registry = AppRegistry()
+    registry.register_memory_structure(Frame)
+    registry.memory_limit = parse_memory_limit(2)
+    agent, _ = _agent(registry)
+    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
+    frame = Frame()
+    agent.put_on_shelve("@tests/frame", frame, task="42")
+    agent.put_on_shelve("@tests/frame", frame, task="42")
+    agent.put_on_shelve("@tests/mask", Frame(), task="42")
+    with pytest.raises(MemoryLimitError, match=r"holds 2\.0 MiB.*workflow 42"):
+        agent.put_on_shelve("@tests/frame", Frame(), task="43")
 
 
 def test_the_client_knows_every_task_event_kind_the_server_records() -> None:

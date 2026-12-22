@@ -345,42 +345,60 @@ async def aiterate_local(
     def shelve(port: SerializablePort, value: Any) -> Any:  # noqa: ANN401
         drawer = uuid.uuid4().hex
         agent.shelve[drawer] = value
+        passed.append(drawer)
         return drawer
 
     def unshelve(port: SerializablePort, drawer: Any) -> Any:  # noqa: ANN401
+        returned.append(drawer)
         return agent.shelve[drawer]
 
-    args = tuple(
-        _each_memory_value(port, value, shelve)
-        for port, value in zip(definition.args, args, strict=False)
-    )
-    by_key = {port.key: port for port in definition.args}
-    kwargs = {
-        key: _each_memory_value(by_key[key], value, shelve) if key in by_key else value
-        for key, value in kwargs.items()
-    }
-    unknown = sorted(set(kwargs) - set(by_key))
-    if unknown:
-        raise TypeError(
-            f"'{interface}' takes no argument {', '.join(repr(k) for k in unknown)}. "
-            f"It takes: {', '.join(by_key) or 'nothing'}."
-        )
+    # No server collects what an in-process call shelves: each drawer goes once read.
+    passed: list[str] = []
+    returned: list[str] = []
 
-    shrunk = await ashrink_args(definition, args, kwargs, structure_registry=registry)
-    async for raw in aiterate_local_raw(
-        agent, interface, shrunk, state_requires=state_requires
-    ):
-        returns = await aexpand_returns(definition, raw, structure_registry=registry)
-        returns = tuple(
-            _each_memory_value(port, value, unshelve)
-            for port, value in zip(definition.returns, returns, strict=False)
+    try:
+        args = tuple(
+            _each_memory_value(port, value, shelve)
+            for port, value in zip(definition.args, args, strict=False)
         )
-        if not returns:
-            yield None
-        elif len(returns) == 1:
-            yield returns[0]
-        else:
-            yield returns
+        by_key = {port.key: port for port in definition.args}
+        kwargs = {
+            key: _each_memory_value(by_key[key], value, shelve)
+            if key in by_key
+            else value
+            for key, value in kwargs.items()
+        }
+        unknown = sorted(set(kwargs) - set(by_key))
+        if unknown:
+            raise TypeError(
+                f"'{interface}' takes no argument {', '.join(repr(k) for k in unknown)}. "
+                f"It takes: {', '.join(by_key) or 'nothing'}."
+            )
+
+        shrunk = await ashrink_args(
+            definition, args, kwargs, structure_registry=registry
+        )
+        async for raw in aiterate_local_raw(
+            agent, interface, shrunk, state_requires=state_requires
+        ):
+            returns = await aexpand_returns(
+                definition, raw, structure_registry=registry
+            )
+            returns = tuple(
+                _each_memory_value(port, value, unshelve)
+                for port, value in zip(definition.returns, returns, strict=False)
+            )
+            while returned:
+                agent.drop_drawer(returned.pop())
+            if not returns:
+                yield None
+            elif len(returns) == 1:
+                yield returns[0]
+            else:
+                yield returns
+    finally:
+        for drawer in passed:
+            agent.drop_drawer(drawer)
 
 
 async def acall_local(
