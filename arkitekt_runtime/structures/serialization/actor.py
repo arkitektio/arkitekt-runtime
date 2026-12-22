@@ -28,6 +28,7 @@ from arkitekt_spec.declare.descriptors import (
     fits_holds,
     unfulfilled,
 )
+from arkitekt_spec.declare.errors import ObjectGone
 from arkitekt_spec.declare.routes import (
     THING_IDENTIFIER,
     TRAJECTORY_IDENTIFIER,
@@ -483,6 +484,7 @@ async def expand_inputs(
     assignment runs pinned to its agent's app.
 
     Raises:
+        ObjectGone: If a memory structure among them no longer exists.
         ExpandingError: If any argument fails to expand.
     """
     if skip_expanding:
@@ -506,6 +508,8 @@ async def expand_inputs(
                 for port in definition.args
             ]
         )
+    except ObjectGone:
+        raise  # its own code for the caller, who may make the object again
     except Exception as e:
         raise ExpandingError(f"Couldn't expand Arguments: {e}") from e
 

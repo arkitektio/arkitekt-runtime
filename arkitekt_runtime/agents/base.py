@@ -55,6 +55,7 @@ from arkitekt_spec.declare.agents.hooks.registry import (
 from arkitekt_spec.declare.agents.types import AppContext, BoundApp, T
 from arkitekt_spec.declare.app import AppRegistry
 from arkitekt_spec.declare.catalogs import CatalogWarning
+from arkitekt_spec.declare.errors import ObjectGone
 from arkitekt_spec.declare.protocol.types import AnyState
 from arkitekt_spec.declare.state.publish import SHUTDOWN, Patch
 from arkitekt_spec.declare.structures.registry import StructureRegistry
@@ -1154,7 +1155,7 @@ class BaseAgent(KoiledModel):
         try:
             return self.shelve[key]
         except KeyError:
-            raise AgentException(
+            raise ObjectGone(
                 f"The object {key} is gone: the workflow it was made in ended or "
                 "collected it, or this agent was restarted. Make it and use it in one "
                 "workflow, or keep it in the app's context."

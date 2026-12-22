@@ -4,7 +4,12 @@ import logging
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-from arkitekt_spec.declare.errors import STATE_PRECONDITION, NonDeterministicWorkflow
+from arkitekt_spec.declare.errors import (
+    OBJECT_GONE,
+    STATE_PRECONDITION,
+    NonDeterministicWorkflow,
+    ObjectGone,
+)
 from arkitekt_spec.declare.routes import Trajectory
 from arkitekt_spec.declare.structures.errors import SerializationError
 from koil.bridge import iterate_threaded, run_threaded  # type: ignore
@@ -110,6 +115,7 @@ class FunctionalActor(SerializingActor):
                     message=messages.Failed(
                         task=assignment.task,
                         error=str(ex),
+                        code=OBJECT_GONE if isinstance(ex, ObjectGone) else None,
                     )
                 )
                 return

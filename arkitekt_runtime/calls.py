@@ -18,12 +18,10 @@ from typing import Any
 from arkitekt_spec.actions import DefinitionInput
 from arkitekt_spec.declare.definition.policy import CallPolicy
 from arkitekt_spec.declare.errors import (
-    STATE_PRECONDITION,
     AgentLost,
     CriticalCallError,
     DeniedError,
-    ErrorCallError,
-    StatePreconditionFailed,
+    failed_call,
 )
 from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.task import AssignPrompt, StateRequirement
@@ -119,6 +117,7 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
         CriticalCallError: If the backend reports a critical task error.
         AgentLost: If the agent running the task died while it ran.
         DeniedError: If a person refused to let the task run (it was held for approval).
+        ObjectGone: If a memory structure among the arguments no longer exists.
         StatePreconditionFailed: If the agent's state did not match ``state_requires``;
             nothing of the task ran.
         RootOnlyAssignError: If a ``parent``/``dependency``/``method`` call is routed
@@ -166,14 +165,12 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
             return
 
         if i.kind == TaskEventKind.FAILED:
-            # Refused before it ran: the agent's state did not match `state_requires`.
             value = getattr(i, "value", None)
-            if isinstance(value, dict) and value.get("code") == STATE_PRECONDITION:
-                raise StatePreconditionFailed(
-                    i.message or "The agent's state does not match.",
-                    task=getattr(i, "task", None),
-                )
-            raise ErrorCallError(i.message)
+            raise failed_call(
+                i.message,
+                value.get("code") if isinstance(value, dict) else None,
+                task=getattr(i, "task", None),
+            )
 
         if i.kind == TaskEventKind.CRITICAL:
             raise CriticalCallError(i.message)

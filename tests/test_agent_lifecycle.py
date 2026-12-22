@@ -10,6 +10,7 @@ import pytest
 from arkitekt_spec.declare.agents.connection import ConnectionListener, ConnectionState
 from arkitekt_spec.declare.agents.errors import AgentException
 from arkitekt_spec.declare.app import AppRegistry
+from arkitekt_spec.declare.errors import ObjectGone
 
 from arkitekt_runtime import messages
 from arkitekt_runtime.agents.base import BaseAgent
@@ -101,7 +102,7 @@ async def test_missing_drawer_is_a_clear_error() -> None:
     transport = RecordingTransport()
     agent = await _connected(transport)
 
-    with pytest.raises(AgentException, match="drawer-x"):
+    with pytest.raises(ObjectGone, match="drawer-x"):
         await agent.aget_from_shelve("drawer-x")
     await agent.atear_down()
 

@@ -20,7 +20,7 @@ from typing import Any, TypeVar
 
 from arkitekt_spec.actions import PortKind
 from arkitekt_spec.declare.app import AppRegistry
-from arkitekt_spec.declare.errors import STATE_PRECONDITION, StatePreconditionFailed
+from arkitekt_spec.declare.errors import failed_call
 from arkitekt_spec.declare.targets import SerializablePort
 from arkitekt_spec.declare.task import StateRequirement
 
@@ -299,8 +299,8 @@ async def aiterate_local_raw(
             elif isinstance(message, messages.Critical):
                 raise LocalCallError(interface, message.error, critical=True)
             elif isinstance(message, messages.Failed):
-                if message.code == STATE_PRECONDITION:
-                    raise StatePreconditionFailed(message.error, task=task)
+                if message.code is not None:
+                    raise failed_call(message.error, message.code, task=task)
                 raise LocalCallError(interface, message.error, critical=False)
             elif isinstance(message, (messages.Cancelled, messages.Interrupted)):
                 raise LocalCallCancelledError(interface, "it was cancelled")

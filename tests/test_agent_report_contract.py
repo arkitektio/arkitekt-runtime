@@ -481,6 +481,23 @@ async def test_what_a_probe_made_is_dropped_when_it_ends() -> None:
     assert not agent.shelve
 
 
+async def test_an_action_given_an_object_that_is_gone_fails_with_its_own_code() -> None:
+    def measure(frame: Frame) -> int:
+        """Measure a frame"""
+        return 1
+
+    registry = AppRegistry()
+    registry.register_memory_structure(Frame, "@tests/frame")
+    registry.register(measure)
+    agent, transport = _agent(registry)
+    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
+    gone = {"frame": {"__identifier": "@tests/frame", "object": "of-a-dead-process"}}
+    await agent.process(_assign("measure").model_copy(update={"args": gone}))
+    await sent_until(transport, lambda: bool(transport.of_type(messages.Failed)))
+    (failed,) = transport.of_type(messages.Failed)
+    assert failed.code == "OBJECT_GONE" and "is gone" in failed.error
+
+
 async def test_a_full_shelve_says_which_workflow_filled_it() -> None:
     registry = AppRegistry()
     registry.register_memory_structure(Frame)
