@@ -414,6 +414,9 @@ class BaseAgent(KoiledModel):
     """Per task: once its end is reported, its reports and state changes are refused."""
     _drawers: dict[str, Drawer] = PrivateAttr(default_factory=dict)
     """What is known of each shelved value, by its resource id."""
+    _shelve_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    """Worker threads shelve too: a value and its drawer come and go together, and two
+    values cannot both take the last room under the ``memory_limit``."""
     _dispatch_tasks: set["asyncio.Task[None]"] = PrivateAttr(default_factory=set)
     """Reports dispatched from synchronous code that could not be queued."""
     stamps_frames: ClassVar[bool] = True
@@ -959,14 +962,14 @@ class BaseAgent(KoiledModel):
         ``UNSHELVE``. Nothing is awaited from the backend."""
         # An unknown drawer (already dropped, or shelved before a teardown) is dropped
         # all the same: the backend may still list it.
-        self.shelve.pop(key, None)
-        self._drawers.pop(key, None)
+        self.drop_drawer(key)
         await self._adispatch(messages.Unshelve(drawer=key))
 
     def drop_drawer(self, key: str) -> None:
-        """Forget a value no server was told of (an in-process call's)."""
-        self.shelve.pop(key, None)
-        self._drawers.pop(key, None)
+        """Let go of a value without a word to the backend."""
+        with self._shelve_lock:
+            self.shelve.pop(key, None)
+            self._drawers.pop(key, None)
 
     def _drop_probe_values(self, task: str) -> None:
         """A probe is over: drop what it shelved. No server knows whose it was."""
@@ -1046,11 +1049,11 @@ class BaseAgent(KoiledModel):
 
         Raises:
             TaskClosedError: If ``task`` has ended: nothing would ever drop the value.
-            MemoryLimitError: If the app would hold more than its ``memory_limit``.
+            MemoryFull: If the app would hold more than its ``memory_limit``.
         """
         gate = self._task_gates.get(task) if task is not None else None
-        if gate is not None and gate.closed:
-            raise TaskClosedError(f"Task {task} has ended: it keeps nothing any more.")
+        if gate is None and is_probe_task(task):
+            raise TaskClosedError(f"Probe {task} ended long ago: it keeps nothing.")
         registry = self.app_registry
         structure = registry.structure_registry.identifier_memory_structure_map.get(
             str(identifier)
@@ -1062,26 +1065,24 @@ class BaseAgent(KoiledModel):
             size=size_of(structure, value),
             run=(assignment.root if assignment is not None else None) or task,
         )
-        if registry.memory_limit is not None:
-            check_limit(
-                registry.memory_limit,
-                drawer,
-                list(self._drawers.values()),
-                detect_hardware().model_dump(),
-            )
-        if is_probe_task(task):
-            # The server takes no SHELVE naming a probe: the agent drops the value itself.
-            task = None
-        resource_id = uuid.uuid4().hex
-        self.shelve[resource_id] = value
-        self._drawers[resource_id] = drawer
-        return messages.Shelve(
+        limit = registry.memory_limit
+        hardware = detect_hardware().model_dump() if limit is not None else {}
+        frame = messages.Shelve(
             identifier=str(identifier),
-            resource_id=resource_id,
+            resource_id=uuid.uuid4().hex,
             label=label if label else str(value),
             description=description,
-            task=task,
+            # The server takes no SHELVE naming a probe: the agent drops the value itself.
+            task=None if is_probe_task(task) else task,
         )
+        # Inside the task's gate: its end waits for this, and then drops what a probe kept.
+        with gate.held() if gate is not None else contextlib.nullcontext():
+            with self._shelve_lock:
+                if limit is not None:
+                    check_limit(limit, drawer, self._drawers.values(), hardware)
+                self.shelve[frame.resource_id] = value
+                self._drawers[frame.resource_id] = drawer
+        return frame
 
     def put_on_shelve(
         self,
@@ -1124,7 +1125,14 @@ class BaseAgent(KoiledModel):
         frame = self._shelve_frame(
             identifier, value, label, description, current_task_id.get()
         )
-        await self._adispatch(frame)
+        try:
+            await self._adispatch(frame)
+        except (
+            BaseException
+        ):  # cancelled, say: nobody gets the id, so nobody collects it
+            self.drop_drawer(frame.resource_id)
+            self._dispatch_nowait(messages.Unshelve(drawer=frame.resource_id))
+            raise
         return frame.resource_id
 
     def _dispatch_nowait(self, message: messages.FromAgentMessage) -> None:

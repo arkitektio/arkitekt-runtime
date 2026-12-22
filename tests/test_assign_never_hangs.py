@@ -20,6 +20,7 @@ from arkitekt_runtime import messages
 from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.calls import _astream_raw
 from arkitekt_runtime.local import MemoryAgentTransport
+from arkitekt_runtime.state.gate import TaskGate
 from arkitekt_runtime.types import TaskEventKind
 
 # These states belong to a registry, as they would to an app. There is no
@@ -241,4 +242,5 @@ async def test_a_probe_names_itself_on_no_lock_or_shelve_frame(
     assert not transport.of_type(messages.Lock) and not transport.of_type(
         messages.Unlock
     )
+    agent._task_gates["p-1"] = TaskGate()
     assert agent._shelve_frame("@x/y", object(), "a value", None, "p-1").task is None

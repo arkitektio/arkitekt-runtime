@@ -9,13 +9,10 @@ from typing import Any
 
 from arkitekt_spec.actions import ActionArgumentInput
 from arkitekt_spec.declare.descriptors import agent_number
+from arkitekt_spec.declare.errors import MemoryFull
 from arkitekt_spec.declare.structures.types import FullFilledMemoryStructure
 
 _MIB = 1024 * 1024
-
-
-class MemoryLimitError(Exception):
-    """An app holds as much in memory as its ``memory_limit`` allows."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,7 +48,7 @@ def check_limit(
     value of unknown size is not counted.
 
     Raises:
-        MemoryLimitError: Saying what is held, and which run made most of it.
+        MemoryFull: Saying what is held, and which run made most of it.
     """
     limit = agent_number(memory_limit, hardware)
     if limit is None or new.size is None:
@@ -76,7 +73,7 @@ def check_limit(
             f" {_said(size)} of that was made in workflow {run}: call task.collect(...) "
             "there on what it no longer needs."
         )
-    raise MemoryLimitError(error)
+    raise MemoryFull(error)
 
 
 def _said(size: float) -> str:

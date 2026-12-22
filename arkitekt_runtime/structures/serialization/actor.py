@@ -28,7 +28,7 @@ from arkitekt_spec.declare.descriptors import (
     fits_holds,
     unfulfilled,
 )
-from arkitekt_spec.declare.errors import ObjectGone
+from arkitekt_spec.declare.errors import MemoryFull, ObjectGone
 from arkitekt_spec.declare.routes import (
     THING_IDENTIFIER,
     TRAJECTORY_IDENTIFIER,
@@ -856,6 +856,7 @@ async def ashrink_return(
 
     Raises:
         ShrinkingError: If the value does not fit the port.
+        MemoryFull: If a memory structure does not fit the app's ``memory_limit``.
     """
     ctx = SerializationContext.build(structure_registry, shelver, path, depth)
     try:
@@ -874,7 +875,7 @@ async def ashrink_return(
             raise _shrink_error(port, value, ctx, f"Unsupported port kind: {port.kind}")
         return await handler(port, value, ctx)
 
-    except ShrinkingError:
+    except (ShrinkingError, MemoryFull):
         raise
     except Exception as e:
         raise _shrink_error(port, value, ctx, f"Unexpected error: {str(e)}") from e

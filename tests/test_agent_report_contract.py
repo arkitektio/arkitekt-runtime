@@ -9,6 +9,7 @@ included), effects, shelving, and probes that are never numbered.
 import asyncio
 import contextlib
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Any
@@ -17,12 +18,13 @@ import janus
 import pytest
 from arkitekt_spec.declare.app import AppRegistry
 from arkitekt_spec.declare.blok.parser import parse_memory_limit
+from arkitekt_spec.declare.errors import MemoryFull
 from arkitekt_spec.declare.task import Task
 from pydantic import Field, TypeAdapter
 
 from arkitekt_runtime import messages
 from arkitekt_runtime.agents.base import BaseAgent
-from arkitekt_runtime.agents.drawers import MemoryLimitError
+from arkitekt_runtime.agents.dataclasses import QueuedMessage
 from arkitekt_runtime.agents.journal import Journal, TaskGate
 from arkitekt_runtime.local import MemoryAgentTransport
 from arkitekt_runtime.state.gate import TaskClosedError
@@ -508,8 +510,63 @@ async def test_a_full_shelve_says_which_workflow_filled_it() -> None:
     agent.put_on_shelve("@tests/frame", frame, task="42")
     agent.put_on_shelve("@tests/frame", frame, task="42")
     agent.put_on_shelve("@tests/mask", Frame(), task="42")
-    with pytest.raises(MemoryLimitError, match=r"holds 2\.0 MiB.*workflow 42"):
+    with pytest.raises(MemoryFull, match=r"holds 2\.0 MiB.*workflow 42"):
         agent.put_on_shelve("@tests/frame", Frame(), task="43")
+
+
+async def test_a_result_that_does_not_fit_leaves_nothing_behind() -> None:
+    def pair() -> tuple[Frame, Frame]:
+        """Two frames, with room for one"""
+        return Frame(), Frame()
+
+    registry = AppRegistry()
+    registry.register_memory_structure(Frame, "@tests/frame")
+    registry.register(pair)
+    registry.memory_limit = parse_memory_limit(1)
+    agent, transport = _agent(registry)
+    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
+    await agent.process(_assign("pair"))
+    await sent_until(transport, lambda: bool(transport.of_type(messages.Failed)))
+    (failed,) = transport.of_type(messages.Failed)
+    assert failed.code == "MEMORY_FULL" and not agent.shelve
+
+
+async def test_a_value_shelved_by_a_cancelled_task_is_dropped() -> None:
+    agent, transport = _agent()
+    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
+    agent._event_queue = janus.Queue()
+    shelving = asyncio.create_task(agent.aput_on_shelve("@tests/frame", Frame()))
+    await asyncio.sleep(0)  # shelved and queued, but its id not handed out yet
+    assert agent.shelve
+    shelving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await shelving
+    assert not agent.shelve
+    queue, agent._event_queue = agent._event_queue, None
+    queued = [queue.async_q.get_nowait() for _ in range(queue.async_q.qsize())]
+    queue.close()
+    said = [q.message.type for q in queued if isinstance(q, QueuedMessage)]
+    assert said == ["SHELVE", "UNSHELVE"]
+
+
+async def test_two_threads_cannot_both_take_the_last_room() -> None:
+    registry = AppRegistry()
+    registry.memory_limit = parse_memory_limit(1)
+    agent, _ = _agent(registry)
+    start = threading.Barrier(8)
+
+    def shelve() -> bool:
+        start.wait()
+        try:
+            agent._shelve_frame("@tests/frame", Frame(), None, None, "42")
+        except MemoryFull:
+            return False
+        return True
+
+    for _ in range(50):
+        shelved = await asyncio.gather(*(asyncio.to_thread(shelve) for _ in range(8)))
+        assert shelved.count(True) == 1 == len(agent.shelve)
+        agent.drop_drawer(*agent.shelve)
 
 
 def test_the_client_knows_every_task_event_kind_the_server_records() -> None:

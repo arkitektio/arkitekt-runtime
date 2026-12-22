@@ -112,6 +112,10 @@ class ActorContext(Shelver, LockHost, LockRequester, Capturable, Protocol):
     though an actor could drive the agent it runs inside.
     """
 
+    async def acollect(self, key: str) -> None:
+        """Let go of a shelved value, and tell the backend."""
+        ...
+
     app_registry: "AppRegistry"
 
     @property

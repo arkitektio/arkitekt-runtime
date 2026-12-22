@@ -1,23 +1,28 @@
 """Functional actors for rekuest"""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
 from arkitekt_spec.declare.errors import (
+    MEMORY_FULL,
     OBJECT_GONE,
     STATE_PRECONDITION,
+    MemoryFull,
     NonDeterministicWorkflow,
     ObjectGone,
 )
 from arkitekt_spec.declare.routes import Trajectory
 from arkitekt_spec.declare.structures.errors import SerializationError
+from arkitekt_spec.scalars import Identifier
 from koil.bridge import iterate_threaded, run_threaded  # type: ignore
 
 from arkitekt_runtime import messages
 from arkitekt_runtime.actors.base import SerializingActor
 from arkitekt_runtime.actors.debug import capture_to_list
 from arkitekt_runtime.actors.helper import AssignmentHelper
+from arkitekt_runtime.actors.types import ActorContext
 from arkitekt_runtime.locks import AgentMover
 from arkitekt_runtime.messages import Assign
 from arkitekt_runtime.postmans.types import ReplaysCalls
@@ -32,6 +37,36 @@ logger = logging.getLogger(__name__)
 
 #: A strategy that invokes the wrapped callable and yields its result(s).
 ResultIterator = Callable[..., AsyncGenerator[Any, None]]
+
+
+class _Shelving:
+    """Shelves what one result holds, and takes it back if the result cannot be sent: nobody
+    has a reference to it then, so nobody could collect it."""
+
+    def __init__(self, agent: ActorContext) -> None:
+        self._agent = agent
+        self._drawers: list[str] = []
+        self._undone = False
+
+    async def aput_on_shelve(
+        self,
+        identifier: Identifier,
+        value: Any,  # noqa: ANN401
+    ) -> str:
+        drawer = await self._agent.aput_on_shelve(identifier, value)
+        if self._undone:  # the rest of a result that already failed
+            await self._agent.acollect(drawer)
+        else:
+            self._drawers.append(drawer)
+        return drawer
+
+    async def aget_from_shelve(self, key: str) -> Any:  # noqa: ANN401
+        return await self._agent.aget_from_shelve(key)
+
+    async def aundo(self) -> None:
+        self._undone = True
+        while self._drawers:
+            await self._agent.acollect(self._drawers.pop())
 
 
 class FunctionalActor(SerializingActor):
@@ -159,15 +194,20 @@ class FunctionalActor(SerializingActor):
                 with enter_task_scopes(getattr(self.agent, "task_scopes", ()), task):
                     async with capture_to_list(logs, self.agent, assignment):
                         async for returns in self.aiterate_results(**params):
+                            shelving = _Shelving(self.agent)
                             try:
                                 returns = await shrink_outputs(
                                     self.definition,
                                     returns,
                                     structure_registry=self.structure_registry,
-                                    shelver=self.agent,
+                                    shelver=shelving,
                                     skip_shrinking=not self.shrink_outputs,
                                 )
-                            except SerializationError as ex:
+                            except asyncio.CancelledError:
+                                await shelving.aundo()
+                                raise
+                            except (SerializationError, MemoryFull) as ex:
+                                await shelving.aundo()
                                 logger.critical(
                                     f"Output serialization error in {impl_id}",
                                     exc_info=True,
@@ -176,6 +216,9 @@ class FunctionalActor(SerializingActor):
                                     message=messages.Failed(
                                         task=assignment.task,
                                         error=str(ex),
+                                        code=MEMORY_FULL
+                                        if isinstance(ex, MemoryFull)
+                                        else None,
                                     )
                                 )
                                 return

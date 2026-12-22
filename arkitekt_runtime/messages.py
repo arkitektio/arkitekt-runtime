@@ -628,7 +628,7 @@ class Failed(FromAgentEvent):
     error: str
     code: str | None = Field(
         default=None,
-        description="Why, when it is one the protocol names: STATE_PRECONDITION when the task's state_requires did not hold, OBJECT_GONE when a memory structure it was given no longer exists.",
+        description="Why, when it is one the protocol names: STATE_PRECONDITION when the task's state_requires did not hold, OBJECT_GONE when a memory structure it was given no longer exists, MEMORY_FULL when what it returned did not fit in the app's memory_limit.",
     )
 
 
@@ -1791,7 +1791,7 @@ class FailedEvent(ExecutionEvent):
     type: Literal[ToAgentMessageType.FAILED_EVENT] = ToAgentMessageType.FAILED_EVENT
     error: str | None = None
     code: str | None = None
-    """The FAILED report's code, passed on (STATE_PRECONDITION, OBJECT_GONE)."""
+    """The FAILED report's code, passed on (STATE_PRECONDITION, OBJECT_GONE, MEMORY_FULL)."""
 
 
 class CriticalEvent(ExecutionEvent):
