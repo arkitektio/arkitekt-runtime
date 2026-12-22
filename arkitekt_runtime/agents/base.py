@@ -1114,7 +1114,9 @@ class BaseAgent(KoiledModel):
             return self.shelve[key]
         except KeyError:
             raise AgentException(
-                f"Drawer {key} is not in this agent's shelve"
+                f"The object {key} is gone: nothing had it any more (the workflow that made "
+                "it ended or collected it, or the state moved on), or this agent was "
+                "restarted. Put an object in a state to keep it."
             ) from None
 
     async def process(self, message: messages.ToAgentMessage) -> None:

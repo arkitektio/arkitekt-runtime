@@ -156,6 +156,8 @@ class FromAgentMessageType(str, Enum):
     # Shelving: what the agent holds in memory.
     SHELVE = "SHELVE"
     UNSHELVE = "UNSHELVE"
+    # A workflow is done with shelved values its run holds.
+    COLLECT_REQUEST = "COLLECT_REQUEST"
     # A value a task took from outside itself (the clock, randomness, a deadline).
     EFFECT = "EFFECT"
     # Caller-issued lifecycle control requests over the socket (mirroring ASSIGN_REQUEST).
@@ -1300,6 +1302,18 @@ class Unshelve(JournaledMessage):
     drawer: str
 
 
+class CollectRequest(JournaledMessage):
+    """A workflow (``parent``) is done with drawers its run holds, named by resource id
+    (``task.collect``). Never answered: the agent that keeps them gets a ``Collect`` once
+    no state and no task has them."""
+
+    type: Literal[FromAgentMessageType.COLLECT_REQUEST] = (
+        FromAgentMessageType.COLLECT_REQUEST
+    )
+    parent: str
+    drawers: list[str]
+
+
 class AssignRequest(JournaledMessage):
     """A caller's request to originate (or resolve) a task over the agent socket.
 
@@ -1919,6 +1933,7 @@ FromAgentMessage = (
     | ResumeRequest
     | Shelve
     | Unshelve
+    | CollectRequest
     | Effect
 )
 

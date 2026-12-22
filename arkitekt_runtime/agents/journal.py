@@ -116,6 +116,7 @@ JOURNALED_KINDS = frozenset(
         "EFFECT",
         "SHELVE",
         "UNSHELVE",
+        "COLLECT_REQUEST",
         # What a task asks a person, and what it asks the backend to run or steer: kept
         # until acknowledged like any report. Their answers come back as commands.
         "HELD",

@@ -96,6 +96,18 @@ def _json(value: Any) -> Any:  # noqa: ANN401
     return value
 
 
+def _drawer_of(value: object) -> str:
+    """The drawer a memory structure's reference names: outside its agent that is all a
+    memory structure is."""
+    drawer = value.get("object") if isinstance(value, dict) else value
+    if not isinstance(drawer, str):
+        raise TypeError(
+            "task.collect takes what a call returned for a memory structure (its reference), "
+            f"not {type(value).__name__}."
+        )
+    return drawer
+
+
 def _recorded(decision: Decision) -> dict[str, Any]:
     """A decision as a workflow records it: a hold's without ``values``, as before asks had them."""
     return decision.model_dump(
@@ -350,6 +362,27 @@ class Task:
                 if config is not None:
                     held.enter_context(config.updating())
             yield
+
+    async def acollect(self, *values: object) -> None:
+        """Let go of memory structures this workflow's calls returned, before it ends.
+
+        Each is dropped by the agent that keeps it once no state contains it and no task
+        has it as an argument. Nothing is waited for. A resumed workflow says it again,
+        which changes nothing.
+        """
+        drawers = [_drawer_of(value) for value in values]
+        postman, _, assignment = self._caller(calling=False)
+        collect = getattr(postman, "acollect", None)
+        if collect is None:
+            raise NoCallerError(
+                f"Task {self.id!r} runs where nothing can collect for it."
+            )
+        if drawers:
+            await collect(parent=assignment.task, drawers=drawers)
+
+    def collect(self, *values: object) -> None:
+        """Let go of memory structures this workflow's calls returned (see :meth:`acollect`)."""
+        unkoil(self.acollect, *values)
 
     async def _aenter_guard(self, state: object, paths: "tuple[str, ...]") -> None:
         if not isinstance(state, StateRef):

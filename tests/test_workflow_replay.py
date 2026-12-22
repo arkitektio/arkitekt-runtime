@@ -7,7 +7,7 @@ value, and its reports continue after the earlier run's last step.
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, cast
 
 from arkitekt_spec.declare.app import AppRegistry
 from arkitekt_spec.declare.task import AssignPrompt, StateRef, Task
@@ -389,3 +389,33 @@ async def test_a_guard_on_anything_but_a_dependencys_state_says_what_it_takes() 
     assert (
         "state attribute of a dependency" in critical.error and "dict" in critical.error
     )
+
+
+class Collector:
+    """Hears what a workflow lets go of."""
+
+    connected = True
+
+    def __init__(self) -> None:
+        self.collected: list[dict] = []
+
+    async def acollect(self, **kwargs: Any) -> None:
+        self.collected.append(kwargs)
+
+
+def collects(task: Task) -> str:
+    """Lets go of what its calls returned, as a declared and as a raw call return it."""
+    task.collect("drawer-1", {"__identifier": "@x/frame", "object": "drawer-2"})
+    return "worked"
+
+
+async def test_a_workflow_collects_what_its_calls_returned() -> None:
+    agent, _ = _agent(collects)
+    collector = Collector()
+    agent.use_caller(cast(Any, collector))
+
+    assert (await run_assignment(agent, _assign("collects")))["return0"] == "worked"
+
+    assert collector.collected == [
+        {"parent": "42", "drawers": ["drawer-1", "drawer-2"]}
+    ]
