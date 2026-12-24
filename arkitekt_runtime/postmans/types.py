@@ -123,8 +123,7 @@ class Postman(Protocol):
         these arguments, and neither has to know about the other's.
 
         Implementations may accept additional keyword arguments for whatever else
-        their transport can express — ``action_hash``, ``interface``,
-        ``resolution``, ``step`` on both, ``dependencies`` on GraphQL only. Those are
+        their transport can express, such as ``dependencies`` for a root call. Those are
         deliberately not part of the protocol: nothing routes through it generically
         needs them, and requiring them would force every postman to model fields its
         transport does not have.

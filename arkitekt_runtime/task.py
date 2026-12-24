@@ -619,40 +619,55 @@ class Task:
         on_agent: "AgentTarget | None" = None,
         **kwargs: Any,
     ) -> Any:  # noqa: ANN401 -- whatever the action returns
-        """Call an action as a child of this task.
+        """Call an action as a child of this task::
 
-        ``target`` is an already-fetched ``Action`` or ``Implementation``. A task knows
-        no client, so it cannot look one up by id or by registered function: take a
-        ``rekuest: Rekuest`` parameter, ``await rekuest.aresolve(target)``, and pass the
-        result here.
+            action = await rekuest.aresolve(action_id)  # rekuest: Rekuest, a parameter
+            await task.acall(action, x=21)
 
-        ``call_key`` is what this task calls the child. A workflow that resumes finds the
-        child again by it, and gets its result instead of running it twice. Without one,
-        it is derived from the target, the args and how often this task made that call:
-        pass your own when concurrent calls to the same target with the same args must
-        be told apart (a flow engine names them by node).
+        For an action found at run time, in a workflow with ``dynamic_calls=True``. An action
+        you know beforehand is better declared as a dependency. Unless the run is in
+        auto-mode, a person approves the call before it runs.
 
-        Unless the run is in auto-mode, the server holds the child until a person
-        approves it; ``prompt`` is what they are shown about why, next to what the server
-        knows (the action, the agent, the arguments). A refusal raises
-        :class:`~arkitekt_spec.declare.errors.DeniedError`.
+        Args:
+            target: A fetched action or implementation. A task cannot look one up by id.
+            *args: The action's arguments, in the order it declares them.
+            reference: Your own name for this call. The same call under the same name finds
+                the first task instead of starting another. Made up when left out.
+            hooks: Actions the server starts along with the task.
+            capture: Put what the action prints into the task's log. Its agent starts no
+                other task meanwhile.
+            ephemeral: For previews: the server drops the child, and what it called, a while
+                after the run ended (a day by default). A structure it returned keeps its
+                record, other data it made does not.
+            escalate_to_interrupt: When cancelled, interrupt the task if it has not ended
+                within ``cancel_timeout``.
+            cancel_timeout: Seconds a cancelled call waits for its task to end (5 by default).
+            call_key: Tells apart concurrent calls to the same target with the same
+                arguments: a resumed workflow finds its calls again by it. Derived from the
+                target, the arguments and the count when left out.
+            prompt: Why, in your words, for the person who approves the call.
+            state_requires: What the agent's state must hold. The agent checks it right
+                before running; if it does not hold, nothing runs.
+            on_lost: If the agent dies while the task runs: ``"FAIL"`` ends it lost,
+                ``"RESUME"`` lets a workflow go on, ``"RESTART"`` runs anything else again
+                from the start. By default a workflow resumes and anything else ends lost.
+            max_resumes: How often it may be sent again after that (3 by default).
+            inquire_after: Seconds of silence after which the agent is asked whether it is
+                still on it (30 by default). ``0`` never asks.
+            on_agent: The agent to run on: its id, or a fetched agent. By default any free
+                one. An action that uses its agent's state needs it; an implementation
+                already names its agent, and refuses it.
+            **kwargs: The action's arguments, by name.
 
-        ``state_requires`` is what the child's agent's state must hold for it to run
-        (:class:`~arkitekt_spec.declare.task.StateRequirement`); when it does not,
-        nothing of the child runs and this raises
-        :class:`~arkitekt_spec.declare.errors.StatePreconditionFailed`.
-
-        ``ephemeral`` is for previews: the server drops the child, and what it calls, a
-        while after the run is over (a day by default). A child that returned a stored
-        structure keeps its row, without its history; data it made and did not return
-        loses that record.
-
-        ``on_agent`` is the agent an ``Action`` is to run on (its id, or a fetched agent)
-        rather than whichever agent of it is free. A stateful action needs one: assigned
-        by action alone the server refuses it, and this raises
-        :class:`~arkitekt_runtime.postmans.errors.StatefulNeedsAgent`. An
-        ``Implementation`` names its agent already, so ``on_agent`` with one is a
-        ``ValueError``.
+        Raises:
+            ErrorCallError: The action raised an error.
+            CriticalCallError: It ended badly, or somebody cancelled it.
+            AgentLost: Its agent died; whether it finished is unknown.
+            StatePreconditionFailed: ``state_requires`` did not hold; nothing ran.
+            StatefulNeedsAgent: The action needs ``on_agent``.
+            DeniedError: A person refused the call; nothing ran.
+            NotAWorkflowError: This task is a plain action's, which may not call.
+            NotDeclaredError: The workflow does not set ``dynamic_calls=True``.
         """
         from arkitekt_runtime.invoke import _acall
 
@@ -686,7 +701,12 @@ class Task:
         on_agent: "AgentTarget | None" = None,
         **kwargs: Any,
     ) -> Any:  # noqa: ANN401 -- whatever the action returns
-        """Call an action as a child of this task, blocking for its result (``on_agent`` as in :meth:`acall`)."""
+        """Call an action as a child of this task and wait for its result::
+
+            task.call(action, x=21)
+
+        Takes every option of :meth:`acall` as a keyword.
+        """
         self._caller()  # refuse a local task here, not inside koil's loop machinery
         return unkoil(self.acall, target, *args, on_agent=on_agent, **kwargs)
 
@@ -709,7 +729,13 @@ class Task:
         on_agent: "AgentTarget | None" = None,
         **kwargs: Any,
     ) -> "AsyncGenerator[Any, None]":
-        """Stream a generator action's yields as a child of this task (``on_agent`` as in :meth:`acall`)."""
+        """Stream what a generator action yields, as a child of this task::
+
+            async for step in task.aiterate(action, to=3):
+                ...
+
+        Takes the options of :meth:`acall`.
+        """
         from arkitekt_runtime.invoke import _aiterate
 
         postman, origin, parent = self._caller()
