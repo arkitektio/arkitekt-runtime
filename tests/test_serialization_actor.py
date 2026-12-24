@@ -368,8 +368,6 @@ async def test_expand_custom_definition(
         returns=(),
         kind=ActionKind.FUNCTION,
         collections=(),
-        portGroups=(),
-        isDev=False,
         stateful=False,
         isTestFor=(),
     )
@@ -417,8 +415,6 @@ async def test_shrink_custom_definition(
         ),
         kind=ActionKind.FUNCTION,
         collections=(),
-        portGroups=(),
-        isDev=False,
         stateful=False,
         isTestFor=(),
     )
@@ -464,8 +460,6 @@ async def test_expand_custom_list_dict(
         returns=(),
         kind=ActionKind.FUNCTION,
         collections=(),
-        portGroups=(),
-        isDev=False,
         stateful=False,
         isTestFor=(),
     )

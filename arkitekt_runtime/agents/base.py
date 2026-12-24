@@ -2556,10 +2556,9 @@ class BaseAgent(KoiledModel):
             name=self.name, description=self.description
         )
         # ``by_alias=False``: the aliases on the generated input models are the
-        # *GraphQL* wire spelling (``portGroups``), and this is not GraphQL. The
-        # socket's own models -- the backend's ``rekuest_core.inputs.models`` --
-        # are spelled in snake_case and forbid extras, so an aliased dump is
-        # refused field by field at registration.
+        # *GraphQL* wire spelling (``isTestFor``), and this is not GraphQL. The
+        # socket's own models are spelled in snake_case and ignore fields they do
+        # not know, so what an aliased dump says would be lost.
         declaration = messages.AgentDeclaration(
             hash=await self.aget_hash(),
             **agent_input.model_dump(mode="json", by_alias=False, exclude_unset=True),
