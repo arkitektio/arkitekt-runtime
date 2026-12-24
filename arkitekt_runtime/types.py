@@ -259,7 +259,7 @@ class AssignInput(BaseModel):
         validation_alias=AliasChoices("on_lost", "onLost"),
         serialization_alias="onLost",
         default=None,
-        description="What becomes of the task should its agent be lost while it runs: FAIL, RESUME (a workflow) or RESTART (an idempotent action). Unset, a workflow resumes and anything else ends lost.",
+        description="What becomes of the task should its agent be lost while it runs: FAIL, RESUME (a workflow) or RESTART (anything else, from the start). Unset, a workflow resumes and anything else ends lost.",
     )
     max_resumes: int | None = Field(
         validation_alias=AliasChoices("max_resumes", "maxResumes"),

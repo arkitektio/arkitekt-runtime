@@ -999,7 +999,7 @@ class OnLost(str, Enum):
     RESUME = "RESUME"
     """A workflow is sent again with what it recorded, and goes on. Refused for anything else."""
     RESTART = "RESTART"
-    """It is run again from the start. Refused unless the action is declared idempotent or pure."""
+    """It is run again from the start. Refused for a workflow, which resumes."""
 
 
 class Inquire(Message):

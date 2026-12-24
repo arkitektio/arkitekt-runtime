@@ -171,9 +171,9 @@ class Postman(Protocol):
                 say it tests them.
             on_lost: What becomes of the task should its agent be lost while it runs:
                 ``"FAIL"`` (it ends lost), ``"RESUME"`` (a workflow goes on from what it
-                recorded) or ``"RESTART"`` (an action declared idempotent is run again
-                from the start). Left out, a workflow resumes and anything else ends
-                lost. The server refuses what the implementation did not declare.
+                recorded) or ``"RESTART"`` (anything else is run again from the start:
+                that a repeat is fine is the caller's judgement). Left out, a workflow
+                resumes and anything else ends lost.
             max_resumes: How often the task may be sent again (resumed or restarted)
                 before it ends lost after all. Left out, the server's own limit applies;
                 ``0`` is "never", the same as ``on_lost="FAIL"``.
