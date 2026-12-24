@@ -1002,6 +1002,16 @@ class OnLost(str, Enum):
     """It is run again from the start. Refused for a workflow, which resumes."""
 
 
+class Balance(str, Enum):
+    """Which agent runs a call when several could."""
+
+    LEAST_BUSY = "LEAST_BUSY"
+    """The one with the fewest open tasks."""
+    ROUND_ROBIN = "ROUND_ROBIN"
+    """The one that was given this action longest ago."""
+    RANDOM = "RANDOM"
+
+
 class Inquire(Message):
     """Backend → agent: what of this task? Answered at once with an ``InquiryAnswer``.
 
@@ -1395,6 +1405,10 @@ class AssignRequest(JournaledMessage):
     max_resumes: int | None = Field(
         default=None,
         description="How often the child may be sent again (resumed or restarted) before it ends lost after all. Left out, the server's own limit applies.",
+    )
+    balance: Balance | None = Field(
+        default=None,
+        description="Which agent runs the child when several could. Left out, the least busy.",
     )
     traceparent: str | None = Field(
         default=None,

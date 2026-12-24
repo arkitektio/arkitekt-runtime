@@ -95,7 +95,9 @@ async def test_a_call_carries_the_policy_its_protocol_method_declared() -> None:
     from arkitekt_spec.declare.definition.policy import policy
 
     class Careful(Protocol):
-        @policy(inquire_after="5s", on_lost="FAIL", max_resumes=0)
+        @policy(
+            inquire_after="5s", on_lost="FAIL", max_resumes=0, balance="ROUND_ROBIN"
+        )
         async def count(self, to: int) -> AsyncIterator[str]:
             """Count"""
             ...
@@ -113,7 +115,10 @@ async def test_a_call_carries_the_policy_its_protocol_method_declared() -> None:
             "FAIL",
             0,
         )
+        assert call["balance"] == "ROUND_ROBIN"
 
     plain = WordsPostman()
     assert await _proxy(Streams.count, plain).acall(to=3) == "testo"
-    assert not {"inquire_after", "on_lost", "max_resumes"} & set(plain.calls[0])
+    assert not {"inquire_after", "on_lost", "max_resumes", "balance"} & set(
+        plain.calls[0]
+    )

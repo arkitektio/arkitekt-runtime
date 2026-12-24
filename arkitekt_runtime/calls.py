@@ -101,6 +101,7 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
     on_lost: str | None = None,
     max_resumes: int | None = None,
     inquire_after: float | None = None,
+    balance: str | None = None,
     ticket: int | None = None,
     dependencies: "tuple[ResolvedDependencyInput, ...] | None" = None,
 ) -> AsyncGenerator[Any, None]:
@@ -142,6 +143,8 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
         asked["max_resumes"] = max_resumes
     if inquire_after is not None:
         asked["inquire_after"] = inquire_after
+    if balance is not None:
+        asked["balance"] = balance
     if ticket is not None:
         asked["ticket"] = ticket
     if dependencies:
@@ -243,6 +246,7 @@ async def acall_dependency_raw(
         on_lost=call_policy.on_lost if call_policy else None,
         max_resumes=call_policy.max_resumes if call_policy else None,
         inquire_after=call_policy.inquire_after if call_policy else None,
+        balance=call_policy.balance if call_policy else None,
         ticket=ticket,
     ):
         returns = r
@@ -363,6 +367,7 @@ async def aiterate_dependency(
             on_lost=call_policy.on_lost if call_policy else None,
             max_resumes=call_policy.max_resumes if call_policy else None,
             inquire_after=call_policy.inquire_after if call_policy else None,
+            balance=call_policy.balance if call_policy else None,
             ticket=ticket,
         ):
             returns = await aexpand_actor_returns(

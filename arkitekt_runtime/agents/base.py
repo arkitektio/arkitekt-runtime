@@ -195,6 +195,7 @@ class NoCallerPostman:
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
     ) -> "AsyncGenerator[TaskEventLike, None]":
         """Refuse the call.
 

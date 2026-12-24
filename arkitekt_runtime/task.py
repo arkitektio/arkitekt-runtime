@@ -616,6 +616,7 @@ class Task:
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
         on_agent: "AgentTarget | None" = None,
         **kwargs: Any,
     ) -> Any:  # noqa: ANN401 -- whatever the action returns
@@ -654,8 +655,11 @@ class Task:
             max_resumes: How often it may be sent again after that (3 by default).
             inquire_after: Seconds of silence after which the agent is asked whether it is
                 still on it (30 by default). ``0`` never asks.
-            on_agent: The agent to run on: its id, or a fetched agent. By default any free
-                one. An action that uses its agent's state needs it; an implementation
+            balance: Which agent runs it when several could: ``"LEAST_BUSY"`` (the default)
+                the one with the fewest open tasks, ``"ROUND_ROBIN"`` each in turn, or
+                ``"RANDOM"``. With ``on_agent`` there is nothing to choose.
+            on_agent: The agent to run on: its id, or a fetched agent. By default
+                ``balance`` picks one. An action that uses its agent's state needs it; an implementation
                 already names its agent, and refuses it.
             **kwargs: The action's arguments, by name.
 
@@ -690,6 +694,7 @@ class Task:
             on_lost=on_lost,
             max_resumes=max_resumes,
             inquire_after=inquire_after,
+            balance=balance,
             on_agent=on_agent,
             **kwargs,
         )
@@ -726,6 +731,7 @@ class Task:
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
         on_agent: "AgentTarget | None" = None,
         **kwargs: Any,
     ) -> "AsyncGenerator[Any, None]":
@@ -757,6 +763,7 @@ class Task:
             on_lost=on_lost,
             max_resumes=max_resumes,
             inquire_after=inquire_after,
+            balance=balance,
             on_agent=on_agent,
             **kwargs,
         ):
@@ -791,6 +798,7 @@ class Task:
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
         on_agent: "AgentTarget | None" = None,
     ) -> Any:  # noqa: ANN401 -- the raw backend payload
         """Call with already-serialized arguments, as a child of this task.
@@ -818,6 +826,7 @@ class Task:
             on_lost=on_lost,
             max_resumes=max_resumes,
             inquire_after=inquire_after,
+            balance=balance,
             on_agent=on_agent,
         )
 
@@ -895,6 +904,7 @@ class Task:
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
         on_agent: "AgentTarget | None" = None,
     ) -> "AsyncGenerator[Any, None]":
         """Stream with already-serialized arguments, as a child of this task (``on_agent`` as in :meth:`acall_raw`)."""
@@ -919,6 +929,7 @@ class Task:
             on_lost=on_lost,
             max_resumes=max_resumes,
             inquire_after=inquire_after,
+            balance=balance,
             on_agent=on_agent,
         ):
             yield value

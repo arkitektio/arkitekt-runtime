@@ -267,6 +267,10 @@ class AssignInput(BaseModel):
         default=None,
         description="How often the task may be sent again (resumed or restarted) before it ends lost after all. Unset, the server's own limit applies.",
     )
+    balance: str | None = Field(
+        default=None,
+        description="Which agent runs the task when several could: LEAST_BUSY, ROUND_ROBIN or RANDOM. Unset, the least busy.",
+    )
     model_config = ConfigDict(
         frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
     )
@@ -287,7 +291,7 @@ class AssignInput(BaseModel):
             ):
                 if key in data and not data[key]:
                     data.pop(key)
-            for key in ("max_resumes", "maxResumes"):
+            for key in ("max_resumes", "maxResumes", "balance"):
                 if key in data and data[key] is None:
                     data.pop(key)
         return data

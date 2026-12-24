@@ -112,6 +112,7 @@ class Postman(Protocol):
         on_lost: str | None = None,
         max_resumes: int | None = None,
         inquire_after: float | None = None,
+        balance: str | None = None,
     ) -> AsyncGenerator[TaskEventLike, None]:
         """Originate a task and stream its events.
 
@@ -181,6 +182,8 @@ class Postman(Protocol):
                 silence. Asking changes nothing, with one exception: an agent that no
                 longer knows the task has lost it, and the call ends with
                 :class:`AgentLost`. ``None`` is the postman's default; ``0`` never asks.
+            balance: Which agent runs it when several could: ``"LEAST_BUSY"``,
+                ``"ROUND_ROBIN"`` or ``"RANDOM"``. Left out, the least busy.
 
         Raises:
             RootOnlyAssignError: By a root-only transport, if ``parent``,
