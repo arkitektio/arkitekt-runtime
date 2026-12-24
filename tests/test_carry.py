@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from arkitekt_spec.declare.declare import DeclaredAgentAction
-from arkitekt_spec.declare.routes import Route, Trajectory
+from arkitekt_spec.declare.routes import MultiRoute, Route, Trajectory
 from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.things import Thing
 
@@ -56,3 +56,12 @@ async def test_a_carry_travels_by_name_and_arrives_bound() -> None:
     )
     assert bound["thing"].id == "7"
     assert bound["route"].handle == "bench to stage"
+
+    # A route from wherever the holder is, for the holder alone.
+    rack = MultiRoute(Route("arm", "bench.rack[*]", "scope.stage"))
+    await arm.acall(holder, route=rack.of(holder))
+    assert postman.calls[1]["args"]["route"]["source"] == "bench.rack[*]"
+    other = AgentDependencyProxy.__new__(AgentDependencyProxy)
+    other._key = "other"
+    with pytest.raises(TypeError, match="hand over other"):
+        await arm.acall(holder, route=rack.of(other))
