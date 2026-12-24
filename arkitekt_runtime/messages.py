@@ -79,7 +79,6 @@ class ToAgentMessageType(str, Enum):
     INQUIRE = "INQUIRE"
     INQUIRE_RESPONSE = "INQUIRE_RESPONSE"
     ASSIGN_RESPONSE = "ASSIGN_RESPONSE"
-    PROBE_RESPONSE = "PROBE_RESPONSE"
     STATE_REVISION_RESPONSE = "STATE_REVISION_RESPONSE"
     # Replies to the agent's shelving requests.
     # Caller-bound event-stream mirrors — one per TaskEventKind — streamed back to the
@@ -151,7 +150,6 @@ class FromAgentMessageType(str, Enum):
     STATE_SNAPSHOT = "STATE_SNAPSHOT"
     SESSION_INIT = "SESSION_INIT"
     ASSIGN_REQUEST = "ASSIGN_REQUEST"
-    PROBE_REQUEST = "PROBE_REQUEST"
     STATE_REVISION_REQUEST = "STATE_REVISION_REQUEST"
     # Shelving: what the agent holds in memory.
     SHELVE = "SHELVE"
@@ -234,13 +232,12 @@ class Command(Message):
 
     A command carries ``pos``, its position in the backend's stream to this agent (1, 2,
     3, ...). The backend keeps a command until a ``CommandAck`` covers it and sends it
-    again after a reconnect; the agent handles a position once. A probe's frames are
-    commands by kind and travel without a position: a probe is ephemeral.
+    again after a reconnect; the agent handles a position once.
     """
 
     pos: int | None = Field(
         default=None,
-        description="The command's position in the backend's stream to this agent. Unset on a probe's frame, and where no backend numbers (a served agent, a local run).",
+        description="The command's position in the backend's stream to this agent. Unset where no backend numbers (a served agent, a local run).",
     )
 
     @model_serializer(mode="wrap")
@@ -311,10 +308,6 @@ class Assign(Command):
     """ The parent s"""
     resolution: str | None = Field(
         default=None, description="The resolution id this task has dependencies"
-    )
-    probe: bool = Field(
-        default=False,
-        description="Whether this is a probe (p-… id): an ephemeral invocation with no server-side history, no replay/recovery; sub-assignment and locks are unavailable. Agents may adapt (e.g. skip audit side effects).",
     )
     capture: bool | None = Field(
         default=None, description="Whether to run in debug mode, false by default"
@@ -1380,6 +1373,10 @@ class AssignRequest(JournaledMessage):
     capture: bool | None = Field(
         default=None, description="Whether to run in debug capture mode."
     )
+    ephemeral: bool | None = Field(
+        default=None,
+        description="Whether the server drops the child, and what it calls, a while after the run is over. One that returned a stored structure keeps its row.",
+    )
     step: bool | None = Field(
         default=None, description="Whether to step to breakpoints."
     )
@@ -1462,53 +1459,6 @@ class AssignResponse(Command):
     error: str | None = Field(
         default=None,
         description="A human-readable error if the assign was rejected (e.g. missing can_assign_root).",
-    )
-
-
-class ProbeRequest(Message):
-    """An agent's request to fire a probe over the socket.
-
-    The socket twin of the GraphQL ``probe`` mutation: an ephemeral, zero-persistence
-    invocation under the requesting agent's own identity. Unlike ``AssignRequest`` no
-    ``parent`` exists — probes are always provenance roots and cannot join a task tree.
-    Best-effort: there is no durable row to dedupe resends against, so a resend after a
-    lost ``ProbeResponse`` fires a NEW probe (probes are cheap and TTL-bounded).
-    """
-
-    type: Literal[FromAgentMessageType.PROBE_REQUEST] = (
-        FromAgentMessageType.PROBE_REQUEST
-    )
-    reference: str | None = Field(
-        default=None,
-        description="An optional requester-side reference echoed to the executor.",
-    )
-    args: dict[str, ShallowJSONSerializable] = Field(
-        default_factory=dict, description="The args of the probe (ports → values)."
-    )
-    action: str | None = Field(default=None, description="The action ID to probe.")
-    action_hash: str | None = Field(
-        default=None, description="The action hash to probe."
-    )
-    implementation: str | None = Field(
-        default=None, description="A direct implementation ID to probe."
-    )
-
-
-class ProbeResponse(Message):
-    """The backend's answer to a ``ProbeRequest``: the probe id, or a refusal.
-
-    Events of the probe then stream to the requester as ``…Event`` mirrors whose
-    ``task`` is the probe id (``p-…``) and whose ``seq`` is the per-probe counter.
-    """
-
-    type: Literal[ToAgentMessageType.PROBE_RESPONSE] = ToAgentMessageType.PROBE_RESPONSE
-    request: str = Field(description="The id of the ProbeRequest this answers.")
-    probe: str | None = Field(
-        default=None, description="The probe id (p-…), or None when error is set."
-    )
-    error: str | None = Field(
-        default=None,
-        description="A human-readable error if the probe was refused (allow_probe not declared, cap exceeded, …).",
     )
 
 
@@ -1886,7 +1836,6 @@ ToAgentMessage = Union[
     Inquire,
     InquireResponse,
     AssignResponse,
-    ProbeResponse,
     StateRevisionResponse,
     ControlResponse,
     # ...plus every backend→caller mirror (kept in one place above).
@@ -1924,7 +1873,6 @@ FromAgentMessage = (
     | PoseReport
     | SessionInit
     | AssignRequest
-    | ProbeRequest
     | StateRevisionRequest
     | CancelRequest
     | InterruptRequest

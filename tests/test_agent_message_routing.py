@@ -7,7 +7,6 @@ drive it (the pre-existing ones had no ``areceive``). That is what makes the rou
 """
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 
 import pytest
@@ -391,48 +390,6 @@ async def test_teardown_is_not_hung_by_an_actor_that_ignores_cancellation(
     agent.actor_cancel_timeout = 0.05
 
     await asyncio.wait_for(agent.atear_down(), timeout=2.0)
-
-
-@pytest.mark.asyncio
-async def test_probe_flag_on_an_assign_is_visible_to_the_agent(
-    agent: BaseAgent, transport: MemoryAgentTransport
-) -> None:
-    """The backend marks probe invocations; the client used to drop the flag.
-
-    ``Message`` does not forbid extra inputs, so ``probe`` was silently discarded and a
-    probe was indistinguishable from a normal task -- even though locks and
-    sub-assignment are unavailable under one.
-    """
-    assign = messages.Assign(
-        task="p-1",
-        interface="x",
-        args={},
-        implementation="impl-1",
-        action="action-1",
-        reference="ref-1",
-        user="user-1",
-        org="org-1",
-        probe=True,
-    )
-    assert assign.probe is True
-
-    # And it survives a round trip through the wire encoding.
-    revived = messages.Assign(**json.loads(assign.model_dump_json()))
-    assert revived.probe is True
-
-    assert (
-        messages.Assign(
-            task="t-1",
-            interface="x",
-            args={},
-            implementation="impl-1",
-            action="action-1",
-            reference="ref-1",
-            user="user-1",
-            org="org-1",
-        ).probe
-        is False
-    ), "a normal assign must default to not-a-probe"
 
 
 @pytest.mark.asyncio

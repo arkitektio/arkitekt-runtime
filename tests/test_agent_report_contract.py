@@ -3,7 +3,7 @@
 ``fixtures/agent_wire.json`` is the server's canonical file, copied byte for byte: every
 frame in it has to parse with the message models and dump back to itself. The rest checks
 what the runtime numbers: ``pos`` per session, ``task_step`` per task (child calls
-included), effects, shelving, and probes that are never numbered.
+included), effects and shelving.
 """
 
 import asyncio
@@ -155,42 +155,6 @@ def test_an_unlock_without_its_holder_takes_the_holders_step() -> None:
     assert (unlock.task_id, unlock.step) == ("t", 2)  # type: ignore[union-attr]
 
 
-def test_a_probes_reports_are_never_numbered_but_its_patches_are() -> None:
-    journal = _journal("p-abc")
-    assert journal.append(messages.Log(task="p-abc", message="probing")) is None
-    assert journal.append(messages.Completed(task="p-abc")) is None
-    assert journal.take_step("p-abc") is None
-    probe = messages.Assign(
-        interface="i",
-        task="p-abc",
-        args={},
-        user="u",
-        org="o",
-        action="a",
-        implementation="m",
-        probe=True,
-    )
-    assert journal.record_assign(probe, "i") is None
-    assert journal.watermark().pos == 1  # type: ignore[union-attr]
-    patch = journal.append(
-        messages.StatePatch(
-            session_id="s",
-            global_rev=1,
-            state_name="Camera",
-            ts=0.0,
-            op="replace",
-            path="/exposure",
-            value=2,
-            task_id="p-abc",
-        )
-    )
-    assert patch is not None and (patch.pos, patch.step, patch.task_id) == (
-        2,
-        None,
-        "p-abc",
-    )
-
-
 def test_a_report_about_a_task_this_process_never_ran_has_no_step() -> None:
     """E.g. answering an inquiry about a predecessor's task: numbered, but no step."""
     journal = _journal()
@@ -223,7 +187,7 @@ def _agent(
     return agent, transport
 
 
-def _assign(interface: str, task: str = "42", probe: bool = False) -> messages.Assign:
+def _assign(interface: str, task: str = "42") -> messages.Assign:
     return messages.Assign(
         task=task,
         interface=interface,
@@ -233,7 +197,6 @@ def _assign(interface: str, task: str = "42", probe: bool = False) -> messages.A
         reference="ref-1",
         user="user-1",
         org="org-1",
-        probe=probe,
     )
 
 
@@ -306,20 +269,6 @@ async def test_a_task_reports_started_as_its_first_step() -> None:
     assert len(transport.of_type(messages.Started)) == 1
 
 
-async def test_a_probes_frames_are_never_numbered() -> None:
-    registry = AppRegistry()
-    registry.register(takes_effects)
-    agent, transport = _agent(registry)
-    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
-
-    await run_assignment(agent, _assign("takes_effects", task="p-1", probe=True))
-
-    probe_frames = [m for m in transport.sent if getattr(m, "task", None) == "p-1"]
-    assert probe_frames, "the probe reported"
-    assert all(m.pos is None and m.task_step is None for m in probe_frames)  # type: ignore[union-attr]
-    assert agent.journal.watermark().pos == 1  # type: ignore[union-attr]
-
-
 async def test_a_child_call_takes_the_next_step_in_order_with_its_reports() -> None:
     """The step is taken on the ordered path: a report queued before the call (still
     waiting behind a patch) gets the earlier step."""
@@ -354,12 +303,6 @@ async def test_a_child_call_takes_the_next_step_in_order_with_its_reports() -> N
             await agent._patch_processor_task
         queue, agent._event_queue = agent._event_queue, None
         queue.close()
-
-
-async def test_a_probe_takes_no_step_for_its_calls() -> None:
-    agent, _ = _agent()
-    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
-    assert await agent.areserve_call_step("p-123") is None
 
 
 class Image:
@@ -466,21 +409,6 @@ class Frame:
     """A megabyte of image."""
 
     nbytes = 1024 * 1024
-
-
-async def test_what_a_probe_made_is_dropped_when_it_ends() -> None:
-    def snap() -> Frame:
-        """Snap a frame"""
-        return Frame()
-
-    registry = AppRegistry()
-    registry.register_memory_structure(Frame)
-    registry.register(snap)
-    agent, transport = _agent(registry)
-    await agent._adispatch(messages.SessionInit(session_id="s", states={}))
-    await run_assignment(agent, _assign("snap", task="p-1", probe=True))
-    await sent_until(transport, lambda: bool(transport.of_type(messages.Unshelve)))
-    assert not agent.shelve
 
 
 async def test_an_action_given_an_object_that_is_gone_fails_with_its_own_code() -> None:

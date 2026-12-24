@@ -607,6 +607,7 @@ class Task:
         reference: str | None = None,
         hooks: "list[HookInput] | None" = None,
         capture: bool = False,
+        ephemeral: bool = False,
         escalate_to_interrupt: bool = False,
         cancel_timeout: float | None = None,
         call_key: str | None = None,
@@ -641,6 +642,11 @@ class Task:
         nothing of the child runs and this raises
         :class:`~arkitekt_spec.declare.errors.StatePreconditionFailed`.
 
+        ``ephemeral`` is for previews: the server drops the child, and what it calls, a
+        while after the run is over (a day by default). A child that returned a stored
+        structure keeps its row, without its history; data it made and did not return
+        loses that record.
+
         ``on_agent`` is the agent an ``Action`` is to run on (its id, or a fetched agent)
         rather than whichever agent of it is free. A stateful action needs one: assigned
         by action alone the server refuses it, and this raises
@@ -660,6 +666,7 @@ class Task:
             reference=reference,
             hooks=hooks,
             capture=capture,
+            ephemeral=ephemeral,
             escalate_to_interrupt=escalate_to_interrupt,
             cancel_timeout=cancel_timeout,
             call_key=call_key,
@@ -690,6 +697,7 @@ class Task:
         reference: str | None = None,
         hooks: "list[HookInput] | None" = None,
         capture: bool = False,
+        ephemeral: bool = False,
         escalate_to_interrupt: bool = False,
         cancel_timeout: float | None = None,
         call_key: str | None = None,
@@ -714,6 +722,7 @@ class Task:
             reference=reference,
             hooks=hooks,
             capture=capture,
+            ephemeral=ephemeral,
             escalate_to_interrupt=escalate_to_interrupt,
             cancel_timeout=cancel_timeout,
             call_key=call_key,
@@ -747,6 +756,7 @@ class Task:
         reference: str | None = None,
         hooks: "list[HookInput] | None" = None,
         capture: bool = False,
+        ephemeral: bool = False,
         escalate_to_interrupt: bool = False,
         cancel_timeout: float | None = None,
         call_key: str | None = None,
@@ -773,6 +783,7 @@ class Task:
             reference=reference,
             hooks=hooks,
             capture=capture,
+            ephemeral=ephemeral,
             escalate_to_interrupt=escalate_to_interrupt,
             cancel_timeout=cancel_timeout,
             call_key=call_key,
@@ -849,6 +860,7 @@ class Task:
         reference: str | None = None,
         hooks: "list[HookInput] | None" = None,
         capture: bool = False,
+        ephemeral: bool = False,
         escalate_to_interrupt: bool = False,
         cancel_timeout: float | None = None,
         call_key: str | None = None,
@@ -872,6 +884,7 @@ class Task:
             reference=reference,
             hooks=hooks,
             capture=capture,
+            ephemeral=ephemeral,
             escalate_to_interrupt=escalate_to_interrupt,
             cancel_timeout=cancel_timeout,
             call_key=call_key,

@@ -94,6 +94,7 @@ class Postman(Protocol):
         *,
         args: dict[str, Any],
         capture: bool = False,
+        ephemeral: bool = False,
         reference: str | None = None,
         hooks: Sequence[HookInput] | None = None,
         action: ID | None = None,
@@ -131,6 +132,8 @@ class Postman(Protocol):
         Args:
             args: The task arguments (ports -> values).
             capture: Whether to run the task in debug capture mode.
+            ephemeral: Whether the server drops the task, and what it calls, a while
+                after it ended. Passed only when set.
             reference: Caller-supplied idempotency key, stable across resends of the
                 same logical call. Minted by the postman when omitted.
             hooks: Lifecycle hooks to attach to the task.

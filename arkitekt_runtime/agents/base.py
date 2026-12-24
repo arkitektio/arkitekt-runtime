@@ -82,9 +82,7 @@ from arkitekt_runtime.agents.hooks.materialize import materialize_hook
 from arkitekt_runtime.agents.journal import (
     Journal,
     JournalEntry,
-    TaskClosedError,
     TaskGate,
-    is_probe_task,
     task_of,
 )
 from arkitekt_runtime.agents.lock import TaskLock
@@ -179,6 +177,7 @@ class NoCallerPostman:
         *,
         args: dict[str, Any],
         capture: bool = False,
+        ephemeral: bool = False,
         reference: str | None = None,
         hooks: "Sequence[HookInput] | None" = None,
         action: str | None = None,
@@ -515,13 +514,13 @@ class BaseAgent(KoiledModel):
     ) -> None:
         """Tell the backend that a task has to wait for ``lock`` of this agent, or (without
         one) waits no more. Best-effort, as :meth:`alock`."""
-        if messages.FEATURE_LOCKS not in self._backend_features or is_probe_task(task):
+        if messages.FEATURE_LOCKS not in self._backend_features:
             return
         await self._areport_lock(
             messages.Waiting(
                 task=task,
                 lock=lock,
-                held_by=None if is_probe_task(held_by) else held_by,
+                held_by=held_by,
             )
         )
 
@@ -532,12 +531,7 @@ class BaseAgent(KoiledModel):
 
         Through the ordered path like every report, so a task's ``LOCK`` comes after
         what it reported before acquiring, and its ``UNLOCK`` after its end.
-
-        A probe's locks are not reported: a probe is ephemeral, the server keeps no
-        lock for it and refuses a frame of another kind that names one.
         """
-        if is_probe_task(message.task):
-            return
         try:
             await self._adispatch(message)
         except Exception:
@@ -554,8 +548,6 @@ class BaseAgent(KoiledModel):
         Raises:
             LockRefused: If it can never have them, or this backend grants none.
         """
-        if is_probe_task(task):
-            raise LockRefused("A probe cannot hold locks: assign a task instead.")
         if messages.FEATURE_LOCKS not in self._backend_features:
             raise LockRefused("This server grants no locks: it is older than that.")
         request = messages.RequestLocks(task=task, locks=list(locks))
@@ -647,16 +639,13 @@ class BaseAgent(KoiledModel):
     async def areport_pose(self, report: "messages.PoseReport") -> None:
         """Tell the backend where the body of this (movable) agent is.
 
-        Best-effort, as :meth:`alock`: a robot drives on when nobody hears where it is. A probe
-        moves it too, but is kept nowhere, so its report names no task.
+        Best-effort, as :meth:`alock`: a robot drives on when nobody hears where it is.
         """
         if messages.FEATURE_POSE not in self._backend_features:
             if not self._warned_no_pose:
                 self._warned_no_pose = True
                 logger.warning("This server keeps no poses: they are not reported")
             return
-        if is_probe_task(report.task):
-            report = report.model_copy(update={"task": None})
         try:
             await self._adispatch(report)
         except Exception:
@@ -759,14 +748,12 @@ class BaseAgent(KoiledModel):
 
     async def areserve_step(self, task: str) -> int | None:
         """Take a task's next step for a child call, in order with what the task
-        reported before it; ``None`` when there is none (no session yet, a probe, a
+        reported before it; ``None`` when there is none (no session yet, a
         task this agent does not run).
 
         Through the ordered queue: a report the task made just before the call is
         still waiting there, and must get the earlier step.
         """
-        if is_probe_task(task):
-            return None
         queue = self._event_queue
         if queue is None or self._on_processor():
             return self._take_step(task)
@@ -971,14 +958,6 @@ class BaseAgent(KoiledModel):
             self.shelve.pop(key, None)
             self._drawers.pop(key, None)
 
-    def _drop_probe_values(self, task: str) -> None:
-        """A probe is over: drop what it shelved. No server knows whose it was."""
-        if not is_probe_task(task):
-            return
-        for key in [k for k, d in list(self._drawers.items()) if d.run == task]:
-            self.drop_drawer(key)
-            self._dispatch_nowait(messages.Unshelve(drawer=key))
-
     async def _acreate_session(self) -> str:
         """Mint the identifier for this run, however the backend does that."""
         return await self.backend.acreate_session()
@@ -1052,8 +1031,6 @@ class BaseAgent(KoiledModel):
             MemoryFull: If the app would hold more than its ``memory_limit``.
         """
         gate = self._task_gates.get(task) if task is not None else None
-        if gate is None and is_probe_task(task):
-            raise TaskClosedError(f"Probe {task} ended long ago: it keeps nothing.")
         registry = self.app_registry
         structure = registry.structure_registry.identifier_memory_structure_map.get(
             str(identifier)
@@ -1072,10 +1049,9 @@ class BaseAgent(KoiledModel):
             resource_id=uuid.uuid4().hex,
             label=label if label else str(value),
             description=description,
-            # The server takes no SHELVE naming a probe: the agent drops the value itself.
-            task=None if is_probe_task(task) else task,
+            task=task,
         )
-        # Inside the task's gate: its end waits for this, and then drops what a probe kept.
+        # Inside the task's gate: its end waits for this.
         with gate.held() if gate is not None else contextlib.nullcontext():
             with self._shelve_lock:
                 if limit is not None:
@@ -1446,7 +1422,7 @@ class BaseAgent(KoiledModel):
                 arguments=dict(message.args),
             )
         )
-        # ...and it is this process's: numbered by step (unless it is a probe).
+        # ...and it is this process's: numbered by step.
         self._journal.begin_task(message.task)
         if message.resume is not None:
             # A workflow resumed after its agent died: its steps go on where they were.
@@ -1698,7 +1674,6 @@ class BaseAgent(KoiledModel):
         self.running_assignments.pop(task, None)
         self.managed_assignments.pop(task, None)
         self._task_reports.pop(task, None)
-        self._drop_probe_values(task)
         self._task_ended(task)
 
     async def _acancel_actors(self) -> None:
@@ -1987,7 +1962,7 @@ class BaseAgent(KoiledModel):
         the order they are handed on. A runtime whose backend confirms durability
         retains what it must re-send until then (:meth:`_retain_emitted`; rekuest's
         socket agent keeps every numbered frame until a ``JournalAck`` covers it).
-        The journal decides what is numbered (a probe's reports are not).
+        The journal decides what is numbered.
         """
         entry = self._journal.append(message, self._action_key_for(message))
         if entry is not None and self.stamps_frames:
@@ -2019,7 +1994,6 @@ class BaseAgent(KoiledModel):
             self.running_assignments.pop(message.task, None)
             self.managed_assignments.pop(message.task, None)
             self._task_reports.pop(message.task, None)
-            self._drop_probe_values(message.task)
             self._task_ended(message.task)
             self._finished_tasks[message.task] = None
             while len(self._finished_tasks) > _FINISHED_TASKS_REMEMBERED:

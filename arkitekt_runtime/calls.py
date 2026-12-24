@@ -85,6 +85,7 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
     reference: str | None = None,
     hooks: list[HookInput] | None = None,
     capture: bool = False,
+    ephemeral: bool = False,
     action_id: ID | None = None,
     implementation_id: ID | None = None,
     agent_id: ID | None = None,
@@ -125,6 +126,8 @@ async def _astream_raw(  # noqa: PLR0913 - the call description, mirrored from t
     """
     # Only when set: a postman from before holds and policies takes neither.
     asked: dict[str, Any] = {}
+    if ephemeral:
+        asked["ephemeral"] = True
     if agent_id is not None:
         asked["agent"] = agent_id
     if prompt is not None:
@@ -205,6 +208,7 @@ async def acall_dependency_raw(
     hooks: list[HookInput] | None = None,
     parent: Assign | None = None,
     capture: bool = False,
+    ephemeral: bool = False,
     call_policy: "CallPolicy | None" = None,
     call_key: str | None = None,
     ticket: int | None = None,
@@ -231,6 +235,7 @@ async def acall_dependency_raw(
         reference=reference,
         hooks=hooks,
         capture=capture,
+        ephemeral=ephemeral,
         parent=_resolve_parent(parent),
         dependency=dependency_key,
         method=method,
@@ -282,6 +287,7 @@ async def acall_dependency(
     hooks: list[HookInput] | None = None,
     parent: Assign | None = None,
     capture: bool = False,
+    ephemeral: bool = False,
     call_policy: "CallPolicy | None" = None,
     **kwargs: Any,
 ) -> Any:  # noqa: ANN401 -- whatever the method returns, expanded
@@ -300,6 +306,7 @@ async def acall_dependency(
             hooks=hooks,
             parent=parent,
             capture=capture,
+            ephemeral=ephemeral,
             postman=postman,
             call_policy=call_policy,
             ticket=ticket,
@@ -333,6 +340,7 @@ async def aiterate_dependency(
     hooks: list[HookInput] | None = None,
     parent: Assign | None = None,
     capture: bool = False,
+    ephemeral: bool = False,
     call_policy: "CallPolicy | None" = None,
     **kwargs: Any,
 ) -> AsyncGenerator[Any, None]:
@@ -348,6 +356,7 @@ async def aiterate_dependency(
             reference=reference,
             hooks=hooks,
             capture=capture,
+            ephemeral=ephemeral,
             parent=_resolve_parent(parent),
             dependency=dependency_key,
             method=method,

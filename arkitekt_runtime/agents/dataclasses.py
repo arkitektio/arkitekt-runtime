@@ -46,7 +46,7 @@ class QueuedAssign:
 class QueuedStep:
     """A task taking its next step for a child call, in order with its reports: the
     processor numbers it and resolves ``waiter`` with the step (``None`` when there is
-    none to take: no session yet, or a probe)."""
+    none to take: no session yet)."""
 
     task: str
     waiter: "asyncio.Future[int | None]"

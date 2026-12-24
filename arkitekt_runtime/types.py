@@ -233,6 +233,10 @@ class AssignInput(BaseModel):
         description="The reference of the task. This is used to identify the task in the system.",
     )
     capture: bool = Field(description="Whether to capture the task.")
+    ephemeral: bool | None = Field(
+        default=None,
+        description="Whether the task, and what it calls, is dropped a while after it ends (the server's ephemeral retention) and never offered for replay. For previews. If it returned a stored structure its row stays, without its history.",
+    )
     dependencies: tuple["ResolvedDependencyInput", ...] | None = Field(
         default=None,
         description="The dependencies of the task. This maps dependency keys to implementation IDs.",

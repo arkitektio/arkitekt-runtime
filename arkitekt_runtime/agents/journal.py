@@ -13,8 +13,6 @@ task's reports, patches, locks, shelves and effects, and the child calls it make
 takes no step: ``STARTED`` is step 1. A report about a task this process never ran
 (answering an inquiry about a predecessor's task) gets a ``pos`` but no step.
 
-A probe (a ``p-`` task id) is ephemeral: its reports are never numbered. A state
-patch it causes is (the state changed all the same), without a step.
 Every entry also carries the state revision ``global_rev`` as of that entry, so
 "the world at ``pos``" is the state at ``global_rev`` plus the tasks and locks
 folded from the entries up to ``pos``.
@@ -63,7 +61,6 @@ __all__ = [
     "Watermark",
     "entry_matches",
     "iso_from_ms",
-    "is_probe_task",
     "is_terminal_kind",
     "task_of",
     "world_from_entries",
@@ -128,8 +125,6 @@ JOURNALED_KINDS = frozenset(
         "RESUME_REQUEST",
     }
 )
-#: The id prefix of a probe task: ephemeral, never numbered.
-PROBE_PREFIX = "p-"
 
 
 def now_ms() -> int:
@@ -154,11 +149,6 @@ def kind_of(message: messages.Message) -> str:
     """The wire ``type`` of a message."""
     kind = getattr(message, "type", "")
     return str(getattr(kind, "value", kind))
-
-
-def is_probe_task(task: str | None) -> bool:
-    """Whether a task id is a probe's (``p-…``): its frames are never numbered."""
-    return task is not None and task.startswith(PROBE_PREFIX)
 
 
 def task_of(message: messages.Message) -> str | None:
@@ -689,25 +679,21 @@ class Journal:
             return self._steps.get(task, 0)
 
     def begin_task(self, task: str) -> None:
-        """This process runs ``task`` from now on: its entries are numbered by step.
-        (A probe's never are.)"""
+        """This process runs ``task`` from now on: its entries are numbered by step."""
         with self._lock:
-            if not is_probe_task(task):
-                self._steps.setdefault(task, 0)
+            self._steps.setdefault(task, 0)
 
     def resume_from(self, task: str, last_step: int) -> None:
         """A resumed workflow: its new entries continue after the ``last_step`` its
         earlier run reached, so no step is numbered twice."""
         with self._lock:
-            if not is_probe_task(task):
-                self._steps[task] = max(self._steps.get(task, 0), last_step)
+            self._steps[task] = max(self._steps.get(task, 0), last_step)
 
     def take_step(self, task: str) -> int | None:
         """Take a task's next step for something that is not an entry: a child call,
         whose record is the child task (sent as its ``ASSIGN_REQUEST``'s ``parent_step``).
 
-        ``None`` before the first session, for a probe, and for a task this process
-        does not run.
+        ``None`` before the first session, and for a task this process does not run.
         """
         with self._lock:
             if self._session is None or task not in self._steps:
@@ -745,10 +731,6 @@ class Journal:
                 self._global_rev = message.global_rev
 
             task_id = task_of(message)
-            if is_probe_task(task_id) and not isinstance(
-                message, (messages.StatePatch, messages.StateUpdate)
-            ):
-                return None
             subject: str | None = None
             if isinstance(message, messages.StatePatch):
                 subject = message.state_name
@@ -775,9 +757,7 @@ class Journal:
         self, assign: messages.Assign, action_key: str
     ) -> JournalEntry | None:
         """Record the assignment that starts a task (secrets removed). It takes no
-        step (the task's ``STARTED`` is step 1), and a probe's is not recorded."""
-        if assign.probe or is_probe_task(assign.task):
-            return None
+        step (the task's ``STARTED`` is step 1)."""
         payload = assign.model_dump(mode="json")
         payload.pop("token", None)
         payload["type"] = "ASSIGN"

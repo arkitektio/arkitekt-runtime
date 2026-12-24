@@ -20,7 +20,6 @@ from arkitekt_runtime import messages
 from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.calls import _astream_raw
 from arkitekt_runtime.local import MemoryAgentTransport
-from arkitekt_runtime.state.gate import TaskGate
 from arkitekt_runtime.types import TaskEventKind
 
 # These states belong to a registry, as they would to an app. There is no
@@ -229,18 +228,3 @@ async def test_a_cancellation_nobody_asked_for_is_reported(
     await _pump(agent, 1)
     await _until(lambda: bool(transport.of_type(messages.Critical)))
     assert "cancelled from inside" in transport.of_type(messages.Critical)[0].error
-
-
-@pytest.mark.asyncio
-async def test_a_probe_names_itself_on_no_lock_or_shelve_frame(
-    agent: BaseAgent, transport: MemoryAgentTransport
-) -> None:
-    """The server keeps nothing for a probe and closes the socket on a lock or shelve frame
-    naming one: none is sent."""
-    await agent.alock("stage", "p-1")
-    await agent.aunlock("stage", "p-1")
-    assert not transport.of_type(messages.Lock) and not transport.of_type(
-        messages.Unlock
-    )
-    agent._task_gates["p-1"] = TaskGate()
-    assert agent._shelve_frame("@x/y", object(), "a value", None, "p-1").task is None
