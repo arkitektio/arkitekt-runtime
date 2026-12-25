@@ -883,7 +883,7 @@ async def ashrink_return(
 
 async def shrink_outputs(
     definition: DefinitionInput,
-    returns: list[Any] | None,
+    returns: object,
     structure_registry: StructureRegistry,
     shelver: Shelver,
     skip_shrinking: bool = False,
@@ -894,19 +894,22 @@ async def shrink_outputs(
     over the return ports in order.
     """
     return_ports = definition.returns or ()
+    outputs: tuple[Any, ...]
     if returns is None:
         # A single (nullable) return port that returned None is one output.
-        returns = [None] if len(return_ports) == 1 else []
-    elif not isinstance(returns, tuple):
-        returns = [returns]
+        outputs = (None,) if len(return_ports) == 1 else ()
+    elif isinstance(returns, tuple):
+        outputs = cast("tuple[Any, ...]", returns)
+    else:
+        outputs = (returns,)
 
-    if len(return_ports) != len(returns):
+    if len(return_ports) != len(outputs):
         raise ShrinkingError(
-            f"Mismatch in Return Length: expected {len(return_ports)} got {len(returns)}"
+            f"Mismatch in Return Length: expected {len(return_ports)} got {len(outputs)}"
         )
 
     if skip_shrinking:
-        return {port.key: val for port, val in zip(return_ports, returns, strict=True)}
+        return {port.key: val for port, val in zip(return_ports, outputs, strict=True)}
 
     shrunk = await asyncio.gather(
         *[
@@ -918,7 +921,7 @@ async def shrink_outputs(
                 path=[port.key],
                 depth=0,
             )
-            for port, val in zip(return_ports, returns, strict=True)
+            for port, val in zip(return_ports, outputs, strict=True)
         ]
     )
     return {port.key: val for port, val in zip(return_ports, shrunk, strict=True)}
