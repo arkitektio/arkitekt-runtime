@@ -39,6 +39,7 @@ from arkitekt_runtime.structures.serialization.postman import (
 )
 from arkitekt_runtime.types import (
     ActionNameInput,
+    ArgNameInput,
     LockNameInput,
     MappedAgentInput,
     ResolvedDependencyInput,
@@ -66,11 +67,13 @@ AgentTarget = str | _Identified
 
 @dataclass(frozen=True)
 class Bind:
-    """An agent to pin, whose slots, actions, states or locks the implementation names otherwise.
+    """An agent to pin, with what the implementation names otherwise.
 
     ``Bind(bench, slots={"left": "tray_a"}, actions={"carry": "transport"})``: the
     implementation's ``bench.left`` is the bench's ``tray_a``, its ``bench.carry`` the
     bench's ``transport``. A family maps to a family (``{"rack": "positions"}``).
+    ``args`` is per method: ``args={"carry": {"plate": "labware"}}``. The value goes over as
+    it is, so the two must mean the same thing in the same unit.
     """
 
     agent: AgentTarget
@@ -78,6 +81,7 @@ class Bind:
     actions: Mapping[str, str] = field(default_factory=dict)
     states: Mapping[str, str] = field(default_factory=dict)
     locks: Mapping[str, str] = field(default_factory=dict)
+    args: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 #: The agents a call pins its dependencies to, by key: one, or several for a family.
@@ -168,6 +172,12 @@ def _mapped(key: str, agent: "AgentTarget | Bind") -> MappedAgentInput:
         states=tuple(StateNameInput(name=n, state=s) for n, s in agent.states.items())
         or None,
         locks=tuple(LockNameInput(name=n, lock=k) for n, k in agent.locks.items())
+        or None,
+        args=tuple(
+            ArgNameInput(method=method, name=n, arg=a)
+            for method, args in agent.args.items()
+            for n, a in args.items()
+        )
         or None,
     )
 

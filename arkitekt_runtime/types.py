@@ -124,6 +124,21 @@ class LockNameInput(BaseModel):
     )
 
 
+class ArgNameInput(BaseModel):
+    """An argument of the bound agent's action, for one the implementation passes otherwise."""
+
+    method: str = Field(description="The method the implementation calls: 'acquire'.")
+    name: str = Field(
+        description="The argument as the implementation passes it: 'exposure'."
+    )
+    arg: str = Field(
+        description="The argument of the agent's action it means, by key: 'exposure_ms'."
+    )
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
+    )
+
+
 class MappedAgentInput(BaseModel):
     """The input for mapping actions to implementations in a agent."""
 
@@ -148,6 +163,10 @@ class MappedAgentInput(BaseModel):
     locks: tuple[LockNameInput, ...] | None = Field(
         default=None,
         description="Its locks for names the implementation asks for otherwise. A name left out means the lock of that key.",
+    )
+    args: tuple[ArgNameInput, ...] | None = Field(
+        default=None,
+        description="The arguments of its actions, where they are called otherwise than the implementation passes them. A name left out means the argument of that key.",
     )
     model_config = ConfigDict(
         frozen=True, extra="forbid", populate_by_name=True, use_enum_values=True
