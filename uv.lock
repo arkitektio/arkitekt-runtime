@@ -39,7 +39,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arkitekt-spec", specifier = ">=14.10.0" },
+    { name = "arkitekt-spec", specifier = ">=14.13.0" },
     { name = "janus", specifier = ">=2.0.0" },
     { name = "jsonpatch", specifier = ">=1.33" },
     { name = "koil", specifier = ">=3.3.6" },
@@ -60,7 +60,7 @@ dev = [
 
 [[package]]
 name = "arkitekt-spec"
-version = "14.10.0"
+version = "14.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -70,9 +70,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5d/31/1024562aa5cc9d753a4e82d7d40c3c98dd34a3190e13d331e2da7e468f2e/arkitekt_spec-14.10.0.tar.gz", hash = "sha256:2874cfb43f10a8d7cff456181447d5ac91bf01390b6aa57ebe7f9370e7c24692", size = 440534, upload-time = "2026-12-17T21:16:23.295Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/be/a048768bd27d86edd614d0c1462cf408ed9bed897562adf196a1c1e5e6de/arkitekt_spec-14.13.0.tar.gz", hash = "sha256:411bae466dd8d95a1fbb9071dbc43043fe8147ae022f43375c679e77ba191d0b", size = 446820, upload-time = "2026-12-25T12:34:23.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2e/29/2bb8aaed83dde3e2a6d506efb21d59af5cb38420a5ce3f198fd24d32e034/arkitekt_spec-14.10.0-py3-none-any.whl", hash = "sha256:c3550c3ddc7f410b676d9615fbb472f878892cd165da5b54a0fc46a5e69ffde9", size = 503396, upload-time = "2026-12-17T21:16:22.041Z" },
+    { url = "https://files.pythonhosted.org/packages/96/69/d9557e003836338fee7457e904c28124a6531a64374595ed87d3b4b6617e/arkitekt_spec-14.13.0-py3-none-any.whl", hash = "sha256:f3a4cc8c938fef2c8aa24e566283873db4c6ef9760ca3a1845813fcf4215ddb0", size = 510272, upload-time = "2026-12-25T12:34:22.544Z" },
 ]
 
 [[package]]
