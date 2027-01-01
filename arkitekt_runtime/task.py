@@ -38,6 +38,7 @@ from arkitekt_spec.declare.errors import (
     NotDeclaredError,
     StateChanged,
 )
+from arkitekt_spec.declare.live import Live
 from arkitekt_spec.declare.task import (
     AssignmentHook,
     Decision,
@@ -534,6 +535,43 @@ class Task:
             NotDeclaredError: If the action does not declare ``dynamic_informs``.
             ValueError: If ``blok`` names a declared inform by key, which only its proxy shows.
         """
+        task_blok = self._dynamic_inform_blok(blok, args)
+        await self._helper.ainform(task_blok, task_blok.name)
+
+    def dynamic_inform(
+        self, blok: "TaskBlok | str", *, args: dict[str, JsonValue] | None = None
+    ) -> None:
+        """Show a person a blok made now while the task goes on (see :meth:`adynamic_inform`)."""
+        return unkoil(self.adynamic_inform, blok, args=args)
+
+    def dynamic_live(
+        self, blok: "TaskBlok | str", *, args: dict[str, JsonValue] | None = None
+    ) -> Live:
+        """Show a person a blok made now for a ``with`` (or ``async with``) block that changes it::
+
+            async with task.dynamic_live(source, args={"done": 0}) as live:
+                await live.aupdate(done=3)    # the same tree, other args
+                await live.aredraw(better)    # another tree
+
+        Args are JSON: nothing declares them, so nothing converts them. Raises as
+        :meth:`adynamic_inform` does.
+        """
+        from arkitekt_runtime.actors.live import TaskLive
+
+        task_blok = self._dynamic_inform_blok(blok, args)
+
+        async def opened() -> TaskBlok:
+            return task_blok
+
+        async def as_json(changes: dict[str, Any]) -> dict[str, Any]:
+            return changes
+
+        return TaskLive(self._helper, opened, as_json, task_blok.name)
+
+    def _dynamic_inform_blok(
+        self, blok: "TaskBlok | str", args: dict[str, JsonValue] | None
+    ) -> TaskBlok:
+        """``blok`` as a task may show it without having declared it."""
         if not self._helper.dynamic_informs:
             raise NotDeclaredError(
                 f"Task {self.id!r} showed a blok made at inform time, which only an action "
@@ -546,13 +584,7 @@ class Task:
                 f"Task {self.id!r} showed the declared inform {task_blok.key!r} by key: call it on "
                 "the interactions protocol the action is handed instead."
             )
-        await self._helper.ainform(task_blok, task_blok.name)
-
-    def dynamic_inform(
-        self, blok: "TaskBlok | str", *, args: dict[str, JsonValue] | None = None
-    ) -> None:
-        """Show a person a blok made now while the task goes on (see :meth:`adynamic_inform`)."""
-        return unkoil(self.adynamic_inform, blok, args=args)
+        return task_blok
 
     # -- calling ---------------------------------------------------------- #
 

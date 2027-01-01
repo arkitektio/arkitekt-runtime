@@ -9,6 +9,7 @@ key) or dynamic (a blok made at run time, which only an action declaring ``dynam
 import asyncio
 from typing import Annotated, Any, NamedTuple, Protocol
 
+import pytest
 from arkitekt_spec.actions import (
     BlokDemoInput,
     PortKind,
@@ -18,9 +19,11 @@ from arkitekt_spec.declare.annotations import Key
 from arkitekt_spec.declare.app import AppRegistry
 from arkitekt_spec.declare.errors import BlokRefused, DismissedError, NotDeclaredError
 from arkitekt_spec.declare.interactions import ask, inform
+from arkitekt_spec.declare.live import Live
 from arkitekt_spec.declare.task import Task, TaskBlok
 
 from arkitekt_runtime import messages
+from arkitekt_runtime.actors import live as live_bloks
 from arkitekt_runtime.agents.base import BaseAgent
 from arkitekt_runtime.local import MemoryAgentTransport
 from tests.agent_helpers import sent_until
@@ -349,3 +352,91 @@ def test_a_task_blok_travels_under_its_own_names() -> None:
         ).blok
         == blok
     )
+
+
+class Scans(Protocol):
+    @inform(
+        '<Blok kind="task" context="panel"><Text text={args.done} /><Text text={args.total} /></Blok>'
+    )
+    def scan(self, done: int, total: int) -> Live:
+        """Scanning."""
+        ...
+
+
+async def scans(ui: Scans, task: Task) -> str:
+    """Shows three bloks live: one of a fast loop, one redrawn, one that fails."""
+    async with ui.scan(done=0, total=50) as live:
+        for done in range(1, 51):
+            await live.aupdate(done=done)
+    source = '<Blok kind="task" context="panel"><Text text={args.done} /></Blok>'
+    async with task.dynamic_live(source, args={"done": 0}) as live:
+        await live.aupdate(done=1)
+        await live.aredraw(source.replace("Text", "Markdown"))
+    refused = ""
+    try:
+        async with ui.scan(done=0, total=1) as live:
+            await live.aupdate(nope=1)
+    except TypeError as error:
+        refused = str(error)
+    try:
+        await live.aupdate(done=1)
+    except RuntimeError:
+        return refused
+    return "changed after its end"
+
+
+def scans_in_a_thread(ui: Scans) -> str:
+    """The same from a sync action."""
+    with ui.scan(done=0, total=2) as live:
+        live.update(done=2)
+    return "scanned"
+
+
+async def test_a_live_inform_sends_its_newest_state_and_how_it_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Nothing goes out between the first and the last frame: what the loop changed is merged.
+    monkeypatch.setattr(live_bloks, "INTERVAL", 60.0)
+    registry = AppRegistry()
+    registry.register_interactions(Scans)
+    registry.register_workflow(scans, dynamic_informs=True)
+    registry.register_workflow(scans_in_a_thread)
+
+    async def run(
+        interface: str,
+    ) -> tuple[list[messages.Inform], list[messages.InformUpdate], str]:
+        transport = MemoryAgentTransport()
+        agent = BaseAgent(transport=transport, app_registry=registry)
+        agent.collect_from_registry()
+        loop = _drive(agent)
+        transport.feed(
+            messages.Init(agent="1", features=[messages.FEATURE_LIVE_INFORM])
+        )
+        await asyncio.wait_for(loop.__anext__(), timeout=2.0)
+        transport.feed(_assign(interface))
+        await asyncio.wait_for(loop.__anext__(), timeout=2.0)
+        returned = await _returned(transport)
+        return (
+            transport.of_type(messages.Inform),
+            transport.of_type(messages.InformUpdate),
+            returned,
+        )
+
+    shown, updates, refused = await run("scans")
+    assert [(each.inform, each.blok.args) for each in shown] == [
+        ("ui.scan:1", {"done": 0, "total": 50}),
+        ("live:1", {"done": 0}),
+        ("ui.scan:2", {"done": 0, "total": 1}),
+    ]
+    assert [
+        (each.inform, each.args, each.source is not None, each.ended)
+        for each in updates
+    ] == [
+        ("ui.scan:1", {"done": 50}, False, messages.InformEnd.DONE),
+        ("live:1", {"done": 1}, True, messages.InformEnd.DONE),
+        ("ui.scan:2", {}, False, messages.InformEnd.FAILED),
+    ]
+    assert "'nope'" in refused
+
+    _, (update,), _ = await run("scans_in_a_thread")
+    assert (update.args, update.ended) == ({"done": 2}, messages.InformEnd.DONE)

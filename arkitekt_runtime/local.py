@@ -136,7 +136,13 @@ class MemoryAgentTransport(AgentTransport):
             declared = (
                 params.declaration.hash if params.declaration is not None else None
             )
-            self.feed(messages.Init(agent=LOCAL_AGENT_ID, hash=declared))
+            self.feed(
+                messages.Init(
+                    agent=LOCAL_AGENT_ID,
+                    hash=declared,
+                    features=[messages.FEATURE_LIVE_INFORM],
+                )
+            )
 
     async def adisconnect(self) -> None:
         """Mark the transport disconnected and end the stream."""

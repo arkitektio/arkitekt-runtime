@@ -347,6 +347,7 @@ class BaseAgent(KoiledModel):
     """What is under way of giving a lock to a task of another agent (``True``), or having it back."""
     _kept_lent: bool = PrivateAttr(default=False)
     _warned_no_pose: bool = PrivateAttr(default=False)
+    _warned_no_live: bool = PrivateAttr(default=False)
     """Set when the server acknowledges the agent (an ``Init`` message is received)."""
     _receiver: AsyncIterator[messages.ToAgentMessage] | None = PrivateAttr(default=None)
     """The live transport message stream, shared between ``aconnect`` and ``aloop``."""
@@ -651,6 +652,21 @@ class BaseAgent(KoiledModel):
             await self._adispatch(report)
         except Exception:
             logger.warning("Failed to report a pose", exc_info=True)
+
+    async def aconnected(self) -> None:
+        """Wait until the backend has acknowledged this agent, which it usually has."""
+        await self._connected_event.wait()
+
+    async def aupdate_inform(self, update: "messages.InformUpdate") -> None:
+        """Change a blok a task shows live, or end it."""
+        if messages.FEATURE_LIVE_INFORM not in self._backend_features:
+            if not self._warned_no_live:
+                self._warned_no_live = True
+                logger.warning(
+                    "This server does not change the bloks a task shows: they stay as they open"
+                )
+            return
+        await self._adispatch(update)
 
     async def aget_read_only_proxy(self, key: str) -> AnyState:
         """Acquire a state for a given key, for an actor that only reads it.

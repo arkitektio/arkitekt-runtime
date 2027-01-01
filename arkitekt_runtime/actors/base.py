@@ -479,19 +479,27 @@ class Actor(BaseModel):
         )
 
     async def ainform(
-        self, task_id: str, blok: TaskBlok, message: str | None = None
+        self,
+        task_id: str,
+        blok: TaskBlok,
+        message: str | None = None,
+        name: str | None = None,
     ) -> None:
-        """Show a person ``blok`` while ``task_id`` goes on (``task.inform``). Nothing waits:
-        a refusal, should one come, is logged (:meth:`on_blok_refused`)."""
+        """Show a person ``blok`` while ``task_id`` goes on (``task.inform``), live when it has
+        a ``name``. Nothing waits: a refusal, should one come, is logged
+        (:meth:`on_blok_refused`)."""
         await self.agent.asend(
-            self, message=messages.Inform(task=task_id, message=message, blok=blok)
+            self,
+            message=messages.Inform(
+                task=task_id, message=message, blok=blok, inform=name
+            ),
         )
 
     async def on_blok_refused(self, refused: messages.BlokRefused) -> None:
         """A blok ``refused.task`` sent could not be made: the ask waiting on it raises
         :class:`BlokRefused`; an inform's is only logged, as nothing waits for it."""
         future = self._hold_futures.get(refused.task)
-        if future is None or future.done():
+        if refused.inform is not None or future is None or future.done():
             logger.warning(
                 "The blok task %s showed was refused: %s", refused.task, refused.reason
             )

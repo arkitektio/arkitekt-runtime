@@ -161,6 +161,14 @@ class ActorContext(Shelver, LockHost, LockRequester, Capturable, Protocol):
         before the call applied; a state the agent does not have is left out."""
         ...
 
+    async def aconnected(self) -> None:
+        """Wait until the backend is there, which it usually is."""
+        ...
+
+    async def aupdate_inform(self, update: "messages.InformUpdate") -> None:
+        """Change a blok a task shows live, or end it."""
+        ...
+
     def state_required_locks(self, interface: str) -> tuple[str, ...]:
         """The locks an action taking the state ``interface`` holds."""
         ...
@@ -267,9 +275,13 @@ class Actor(Protocol):
         ...
 
     async def ainform(
-        self, task_id: str, blok: "TaskBlok", message: str | None = None
+        self,
+        task_id: str,
+        blok: "TaskBlok",
+        message: str | None = None,
+        name: str | None = None,
     ) -> None:
-        """Show a person ``blok`` while ``task_id`` goes on."""
+        """Show a person ``blok`` while ``task_id`` goes on; live, under ``name``."""
         ...
 
     def task_mutation(self, assignment: Any) -> Any:  # noqa: ANN401 - (Assign) -> Mutation

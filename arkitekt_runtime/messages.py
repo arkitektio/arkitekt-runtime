@@ -123,6 +123,8 @@ class FromAgentMessageType(str, Enum):
     HELD = "HELD"
     # The task shows a person a blok while it goes on (task.inform).
     INFORM = "INFORM"
+    # A blok the task shows live changed, or ended.
+    INFORM_UPDATE = "INFORM_UPDATE"
     CRITICAL = "CRITICAL"
     RESUMED = "RESUMED"
     CANCELLED = "CANCELLED"
@@ -261,6 +263,11 @@ would drop them and run the task unchecked."""
 FEATURE_POSE = "pose"
 """What a backend that keeps movable agents' poses says on ``Init`` (``features``): a
 ``POSE`` goes to no other."""
+
+
+FEATURE_LIVE_INFORM = "live_inform"
+"""What a backend that changes the bloks tasks show says on ``Init`` (``features``): an
+``INFORM_UPDATE`` goes to no other."""
 
 
 FEATURE_LOCKS = "locks"
@@ -440,6 +447,9 @@ class BlokRefused(Command):
     type: Literal[ToAgentMessageType.BLOK_REFUSED] = ToAgentMessageType.BLOK_REFUSED
     task: str
     reason: str
+    inform: str | None = None
+    """The live inform it was for, by the name its ``Inform`` gave it: shown as it was before,
+    if it was."""
 
 
 class Cancel(Command):
@@ -540,6 +550,34 @@ class Inform(FromAgentEvent):
     task: str
     message: str | None = None
     blok: TaskBlok
+    inform: str | None = None
+    """The agent's name for it within the task, when it is live: an ``InformUpdate`` changes it.
+    Sent again under the same name (a resumed run), it goes on as the same blok."""
+
+
+class InformEnd(str, Enum):
+    """How a live inform ended."""
+
+    DONE = "DONE"
+    FAILED = "FAILED"
+    STOPPED = "STOPPED"
+
+
+class InformUpdate(FromAgentEvent):
+    """A live inform changed in place, or ended."""
+
+    type: Literal[FromAgentMessageType.INFORM_UPDATE] = (
+        FromAgentMessageType.INFORM_UPDATE
+    )
+    task: str
+    inform: str
+    """The name its ``Inform`` gave it."""
+    args: dict[str, Any] = Field(default_factory=dict)
+    """The args that changed; the others stay as they are."""
+    source: str | None = None
+    """The whole new BSX of one shown from its ``source``."""
+    ended: InformEnd | None = None
+    """Set on the last one. One still open when its task ends, ends with the task."""
 
 
 class Resumed(FromAgentEvent):
@@ -1873,6 +1911,7 @@ FromAgentMessage = (
     | Paused
     | Held
     | Inform
+    | InformUpdate
     | Cancelled
     | Interrupted
     | StatePatch

@@ -2,7 +2,8 @@
 
     def segment(dataset: Image, ui: ClusterUI, task: Task) -> Scene:
         picked = ui.pick_channels(dataset=dataset)   # the task is HELD on the blok
-        ui.progress(step=1, total=3)                 # shown; the task goes on
+        with ui.progress(step=0, total=3) as live:   # shown while the block runs
+            live.update(step=1)
 
 ``ui`` is an :class:`InteractionsProxy` the actor made for the task the action runs in. Each
 attribute is one of the protocol's asks (an :class:`AskProxy`) or informs (an
@@ -10,7 +11,8 @@ attribute is one of the protocol's asks (an :class:`AskProxy`) or informs (an
 names the declared blok by its key, ``<parameter>.<method>``, which the server looks up on the
 running action. An ask holds the task until a person answers and expands what they answered as
 a call's returns are; a dismissal raises
-:class:`~arkitekt_spec.declare.errors.DismissedError`. An inform shows the blok and returns.
+:class:`~arkitekt_spec.declare.errors.DismissedError`. An inform shows the blok and returns; one
+declared ``-> Live`` returns what shows it, for a ``with`` block that changes its args.
 """
 
 from collections.abc import Callable
@@ -22,6 +24,7 @@ from arkitekt_spec.declare.structures.registry import StructureRegistry
 from arkitekt_spec.declare.task import TaskBlok
 from koil import unkoil
 
+from arkitekt_runtime.actors.live import TaskLive, ashrink_changes
 from arkitekt_runtime.structures.serialization.actor import (
     aexpand_actor_returns,
     ashrink_actor_args,
@@ -112,8 +115,28 @@ class InformProxy:
             TaskBlok(key=self.key, args=shrunk), self.inform.description
         )
 
+    def live(self, *args: Any, **kwargs: Any) -> TaskLive:
+        """The blok, shown on the arguments once entered."""
+        definition, registry = self.inform.definition, self.structure_registry
+
+        async def blok() -> TaskBlok:
+            shrunk = await ashrink_actor_args(
+                definition, args, kwargs, structure_registry=registry
+            )
+            return TaskBlok(key=self.key, args=shrunk)
+
+        return TaskLive(
+            self.task._helper,
+            blok,
+            lambda changes: ashrink_changes(definition, changes, registry),
+            self.inform.description,
+        )
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 -- ditto
-        """Show as the protocol declared it: awaitable if the method is ``async``, else blocking."""
+        """Show as the protocol declared it: live, awaitable if the method is ``async``, else
+        blocking."""
+        if self.inform.live:
+            return self.live(*args, **kwargs)
         if self.inform.is_async:
             return self.ainform(*args, **kwargs)
         return unkoil(self.ainform, *args, **kwargs)

@@ -118,6 +118,7 @@ JOURNALED_KINDS = frozenset(
         # until acknowledged like any report. Their answers come back as commands.
         "HELD",
         "INFORM",
+        "INFORM_UPDATE",
         "ASSIGN_REQUEST",
         "CANCEL_REQUEST",
         "INTERRUPT_REQUEST",

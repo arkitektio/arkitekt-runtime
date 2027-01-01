@@ -39,6 +39,7 @@ class AssignmentHelper(BaseModel):
     actor: Actor
     model_config = ConfigDict(arbitrary_types_allowed=True)
     _effect_occurrences: dict[Any, int] = PrivateAttr(default_factory=dict)
+    _inform_occurrences: dict[str, int] = PrivateAttr(default_factory=dict)
 
     @property
     def agent(self) -> Any:  # noqa: ANN401 - ActorContext
@@ -182,9 +183,40 @@ class AssignmentHelper(BaseModel):
             self.assignment.task, message, details, prompt, blok
         )
 
-    async def ainform(self, blok: "TaskBlok", message: str | None = None) -> None:
-        """Show a person ``blok`` while the task goes on."""
-        await self.actor.ainform(self.assignment.task, blok, message)
+    async def ainform(
+        self, blok: "TaskBlok", message: str | None = None, name: str | None = None
+    ) -> None:
+        """Show a person ``blok`` while the task goes on; live, under ``name``."""
+        await self.actor.ainform(self.assignment.task, blok, message, name)
+
+    def inform_name(self, key: str) -> str:
+        """What the next live inform of ``key`` is called in this task (``ui.scan:1``): a
+        resumed run that shows the same ones in the same order goes on with them."""
+        occurrence = self._inform_occurrences.get(key, 0) + 1
+        self._inform_occurrences[key] = occurrence
+        return f"{key}:{occurrence}"
+
+    async def aupdate_inform(
+        self,
+        name: str,
+        args: dict[str, Any],
+        source: str | None,
+        ended: messages.InformEnd | None,
+    ) -> None:
+        """Change the live inform ``name``, or end it."""
+        await self.agent.aupdate_inform(
+            messages.InformUpdate(
+                task=self.assignment.task,
+                inform=name,
+                args=args,
+                source=source,
+                ended=ended,
+            )
+        )
+
+    async def aconnected(self) -> None:
+        """Wait until the backend is there."""
+        await self.agent.aconnected()
 
     @property
     def execution(self) -> Execution:
